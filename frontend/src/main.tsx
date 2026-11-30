@@ -7,8 +7,8 @@ import './index.css';
 Amplify.configure({
   Auth: {
     Cognito: {
-      userPoolId: (import.meta as any).env.VITE_COGNITO_USER_POOL_ID || '',
-      userPoolClientId: (import.meta as any).env.VITE_COGNITO_CLIENT_ID || '',
+      userPoolId: 'us-east-1_8ekeio9o9',
+      userPoolClientId: '54etfqpa38krs80nd572qglkc1',
     }
   }
 });

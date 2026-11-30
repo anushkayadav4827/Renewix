@@ -237,14 +237,8 @@ GOOGLE_PLACE_API=your_google_places_key
 AWS_REGION=us-east-1
 ```
 
-**Frontend `.env` (`frontend/.env`)**:
-```env
-VITE_API_URL=http://localhost:3001
-VITE_COGNITO_USER_POOL_ID=us-east-1_localmock
-VITE_COGNITO_CLIENT_ID=localmockclientid
-VITE_COGNITO_REGION=us-east-1
-VITE_GEMINI_API_KEY=your_gemini_api_key
-```
+**Frontend Security (Zero Client-Side Exposure)**:
+Renewix adheres to a strict Zero-Exposure client-side security architecture. The frontend requires **no `.env` file** and contains **no client-side API keys or `VITE_` secrets**. All AI vision inferences, diagnostic rules, and market arbitrations are proxied securely through the backend server.
 
 ### 3. Run Local Dev Server (Complete Full-Stack Simulation)
 We provide an integrated in-memory DynamoDB simulation pre-seeded with all devices, rules, repair data, and repair providers:
