@@ -19,7 +19,7 @@ npm run dev:backend           # runs Lambdas locally via `sam local` or CDK's lo
 npm run dev:frontend          # Vite dev server, http://localhost:5173
 ```
 
-Set `VITE_API_BASE_URL=http://localhost:3000` (or your local API Gateway emulator URL) in `frontend/.env.local`.
+Frontend runs with zero client-side environment exposure. API endpoint routes automatically to local dev (`http://localhost:3001`) or AWS API Gateway in production.
 
 ## 3. AWS Configuration
 
@@ -29,7 +29,7 @@ Set `VITE_API_BASE_URL=http://localhost:3000` (or your local API Gateway emulato
 ## 4. Environment Variables
 
 **Backend Lambda:** `TABLE_NAME`, `BEDROCK_MODEL_ID`, `BEDROCK_REGION`, `UPLOADS_BUCKET`, `LOG_LEVEL`
-**Frontend:** `VITE_API_BASE_URL`
+**Frontend:** Zero-Exposure client architecture (no client `.env` needed; all keys isolated on backend).
 Set via CDK context/parameters for deployed environments; via `.env.local` (gitignored) for local dev.
 
 ## 5. Database Setup
@@ -72,7 +72,7 @@ npm run test:e2e           # full demo-flow test (Playwright/Cypress)
 ## 12. Troubleshooting
 
 - **Bedrock `AccessDeniedException`:** model access not enabled in this region/account — enable it in the Bedrock console.
-- **CORS errors in browser:** confirm `VITE_API_BASE_URL` matches the deployed API Gateway URL and that the CloudFront domain is in the API's allowed origins.
+- **CORS errors in browser:** confirm backend server API URL matches the deployed API Gateway URL and that the CloudFront / Firebase domain is in the API's allowed origins.
 - **Empty device list:** seed script wasn't run against the target environment's table.
 - **Malformed AI output in logs:** expected occasionally — confirm the fallback path returned a valid (if generic) result to the user; if not, check the Zod schema against the latest Bedrock model output format.
 

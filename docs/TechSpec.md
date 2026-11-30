@@ -102,7 +102,7 @@ Deterministic, pure-function TypeScript module (`lib/repairabilityEngine.ts`). S
 ## 13. Environment Configuration
 
 Backend Lambda env vars: `TABLE_NAME`, `BEDROCK_MODEL_ID`, `BEDROCK_REGION`, `UPLOADS_BUCKET`, `LOG_LEVEL`.
-Frontend env vars (Vite): `VITE_API_BASE_URL`.
+Frontend env vars: Zero client-side `.env` architecture (all AI keys and database credentials isolated on server backend).
 No secrets are hard-coded; no AWS credentials ever ship to the frontend — the frontend only ever calls API Gateway over HTTPS.
 
 ## 14. Dependencies

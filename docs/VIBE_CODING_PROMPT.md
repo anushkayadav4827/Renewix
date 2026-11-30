@@ -170,7 +170,7 @@ Use exactly: S3, CloudFront, API Gateway (HTTP API), Lambda, DynamoDB, Bedrock, 
 ## ENVIRONMENT VARIABLES
 
 Backend: `TABLE_NAME`, `BEDROCK_MODEL_ID`, `BEDROCK_REGION`, `UPLOADS_BUCKET`, `LOG_LEVEL`.
-Frontend: `VITE_API_BASE_URL`.
+Frontend: Zero client-side `.env` architecture (all AI keys isolated on server backend).
 
 ## TESTING
 
