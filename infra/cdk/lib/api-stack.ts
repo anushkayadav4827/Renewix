@@ -46,6 +46,7 @@ export class ApiStack extends cdk.Stack {
         TABLE_NAME: props.table.tableName,
         GROQ_API_KEY: process.env.GROQ_API_KEY || '',
         GROQ_MODEL_ID: process.env.GROQ_MODEL_ID || '',
+        GEMINI_API_KEY: process.env.GEMINI_API_KEY || '',
         SERPAPI_KEY: process.env.SERPAPI_KEY || '',
       },
       bundling: {
@@ -156,6 +157,24 @@ export class ApiStack extends cdk.Stack {
       path: '/upload-url',
       methods: [apigwv2.HttpMethod.POST],
       integration: new HttpLambdaIntegration('GetUploadUrlInt', getUploadUrlFn),
+    });
+
+    // inspectVision
+    const inspectVisionFn = createLambda('InspectVisionFn', 'inspectVision.ts');
+    this.httpApi.addRoutes({
+      path: '/vision/inspect',
+      methods: [apigwv2.HttpMethod.POST],
+      integration: new HttpLambdaIntegration('InspectVisionInt', inspectVisionFn),
+    });
+    this.httpApi.addRoutes({
+      path: '/vision/detect-specs',
+      methods: [apigwv2.HttpMethod.POST],
+      integration: new HttpLambdaIntegration('DetectSpecsInt', inspectVisionFn),
+    });
+    this.httpApi.addRoutes({
+      path: '/vision/inspect-damage',
+      methods: [apigwv2.HttpMethod.POST],
+      integration: new HttpLambdaIntegration('InspectDamageInt', inspectVisionFn),
     });
 
     this.apiUrl = this.httpApi.apiEndpoint;

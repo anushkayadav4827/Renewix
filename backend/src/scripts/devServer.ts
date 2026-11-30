@@ -72,10 +72,11 @@ import { handler as getDiagnosis } from '../handlers/getDiagnosis';
 import { handler as saveRepairHistory } from '../handlers/saveRepairHistory';
 import { handler as listRepairHistory } from '../handlers/listRepairHistory';
 import { handler as getUploadUrl } from '../handlers/getUploadUrl';
+import { handler as inspectVision } from '../handlers/inspectVision';
 
 const app = express();
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '25mb' }));
 
 // Helper to convert Express request to APIGatewayProxyEventV2
 const wrapHandler = (handler: any) => async (req: express.Request, res: express.Response) => {
@@ -116,6 +117,19 @@ app.get('/diagnosis/:id', wrapHandler(getDiagnosis));
 app.post('/repair-history', wrapHandler(saveRepairHistory));
 app.get('/repair-history', wrapHandler(listRepairHistory));
 app.post('/upload-url', wrapHandler(getUploadUrl));
+
+// Secure Server-side Vision Routes
+app.post('/vision/inspect', wrapHandler(inspectVision));
+app.post('/vision/detect-specs', (req, res) => {
+  req.body = req.body || {};
+  req.body.action = 'specs';
+  return wrapHandler(inspectVision)(req, res);
+});
+app.post('/vision/inspect-damage', (req, res) => {
+  req.body = req.body || {};
+  req.body.action = 'damage';
+  return wrapHandler(inspectVision)(req, res);
+});
 
 const PORT = 3001;
 app.listen(PORT, () => {

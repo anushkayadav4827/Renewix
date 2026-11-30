@@ -167,147 +167,7 @@ export async function extractVideoFrame(
   });
 }
 
-const GROQ_KEY = (import.meta as any).env?.VITE_GROQ_API_KEY || '';
-
-const API_KEY = (import.meta as any).env?.VITE_GEMINI_API_KEY || '';
-
-const VISION_MODELS = [
-  'gemini-3-flash-preview',
-  'gemini-flash-latest',
-  'gemini-3.8-flash',
-];
-
-/**
- * Universal Groq Multi-Vision API caller using qwen/qwen3.8-27b
- * High accuracy visual recognition for brand, UI, launcher, and defect telemetry.
- */
-async function callGroqVisionAPI(
-  prompt: string,
-  base64Image: string,
-  mimeType: string,
-  maxTokens = 450,
-  timeoutMs = 15000
-): Promise<any> {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-
-  try {
-    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${GROQ_KEY}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: 'qwen/qwen3.8-27b',
-        messages: [
-          {
-            role: 'user',
-            content: [
-              { type: 'text', text: prompt },
-              {
-                type: 'image_url',
-                image_url: {
-                  url: `data:${mimeType || 'image/jpeg'};base64,${base64Image}`,
-                },
-              },
-            ],
-          },
-        ],
-        temperature: 0.1,
-        max_tokens: maxTokens,
-      }),
-      signal: controller.signal,
-    });
-
-    clearTimeout(timeoutId);
-
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      throw new Error(`Groq Multi-Vision returned HTTP ${res.status}: ${errText.slice(0, 150)}`);
-    }
-
-    const data = await res.json();
-    const rawContent = data.choices?.[0]?.message?.content;
-    if (!rawContent) throw new Error('Groq Multi-Vision returned empty response');
-
-    // Extract JSON block
-    const jsonMatch = rawContent.match(/\{[\s\S]*\}/);
-    if (jsonMatch) {
-      return JSON.parse(jsonMatch[0]);
-    }
-    const cleaned = rawContent.replace(/```json/gi, '').replace(/```/g, '').trim();
-    return JSON.parse(cleaned);
-  } catch (err: any) {
-    clearTimeout(timeoutId);
-    console.warn('[visionDetector] Groq Multi-Vision issue:', err.message);
-    throw err;
-  }
-}
-
-/**
- * Universal Gemini Vision API caller with automated model failover
- */
-async function callGeminiVisionAPI(
-  prompt: string,
-  base64Image: string,
-  mimeType: string,
-  maxTokens = 300,
-  timeoutMs = 12000
-): Promise<any> {
-  let lastError: any = null;
-
-  for (const model of VISION_MODELS) {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-
-    try {
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${API_KEY}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [
-              {
-                parts: [
-                  { text: prompt },
-                  { inlineData: { mimeType: mimeType || 'image/jpeg', data: base64Image } },
-                ],
-              },
-            ],
-            generationConfig: {
-              temperature: 0.1,
-              maxOutputTokens: maxTokens,
-              responseMimeType: 'application/json',
-            },
-          }),
-          signal: controller.signal,
-        }
-      );
-
-      clearTimeout(timeoutId);
-
-      if (!res.ok) {
-        const errBody = await res.text().catch(() => '');
-        throw new Error(`Model ${model} returned HTTP ${res.status}: ${errBody.slice(0, 100)}`);
-      }
-
-      const data = await res.json();
-      const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (!rawText) throw new Error(`Model ${model} returned empty response`);
-
-      const cleaned = rawText.replace(/```json/gi, '').replace(/```/g, '').trim();
-      return JSON.parse(cleaned);
-    } catch (err: any) {
-      clearTimeout(timeoutId);
-      console.warn(`Vision attempt with [${model}] failed:`, err.message);
-      lastError = err;
-    }
-  }
-
-  throw lastError || new Error('All vision models failed');
-}
+const API_BASE_URL = (import.meta as any).env?.VITE_API_URL || 'http://localhost:3001';
 
 /**
  * Intelligent hardware specifications profile generator.
@@ -555,95 +415,79 @@ export async function detectDeviceSpecs(
 ): Promise<DeviceSpecsResult> {
   const fallback = getIntelligentSpecsForDevice(deviceCategory, fileName);
 
-  const prompt = `You are a specialist high-precision consumer electronics vision identification AI.
-Analyze this image of a "${deviceCategory}".
-Examine the hardware frame, punch hole camera position, status bar icons, clock font (e.g. red number '1' in clock such as 1:12 indicating OnePlus OxygenOS), UI launcher styling, and visible damage.
-
-Extract exact specifications in JSON format:
-{
-  "brand": string (e.g. "OnePlus", "Apple", "Samsung", "Xiaomi", "Google", "Dell", "HP", "Sony", etc.),
-  "model": string (exact model name e.g. "OnePlus 9R", "OnePlus 12R", "OnePlus 8T", "iPhone 14 Pro", "Galaxy S23", etc.),
-  "purchaseDate": string (YYYY-MM format e.g. "2023-04"),
-  "purchasePriceINR": string (numeric string in Indian Rupees e.g. "42999", "69999", "34999"),
-  "warrantyStatus": "IN_WARRANTY" | "OUT_OF_WARRANTY",
-  "priorRepairs": "NONE" | "1" | "2+",
-  "usageIntensity": "LIGHT" | "MODERATE" | "HEAVY",
-  "detectedSpecs": string (concise specs summary: display type, processor, RAM),
-  "detectedDamage": string (observed physical damage or display lines),
-  "summary": string (one sentence model identification summary)
-}
-Return ONLY valid JSON.`;
-
-  // 1. Primary: Groq Multi-Vision Engine (qwen/qwen3.8-27b)
+  // 1. Primary: Call Secure Backend Vision Proxy (/vision/detect-specs)
   try {
-    const rawResult = await callGroqVisionAPI(prompt, base64Image, mimeType, 500, 15000);
-    const brand = typeof rawResult.brand === 'string' && rawResult.brand.trim() ? rawResult.brand.trim() : fallback.brand;
-    const model = typeof rawResult.model === 'string' && rawResult.model.trim() ? rawResult.model.trim() : fallback.model;
-    const purchaseDate =
-      typeof rawResult.purchaseDate === 'string' && /^\d{4}-\d{2}$/.test(rawResult.purchaseDate)
-        ? rawResult.purchaseDate
-        : fallback.purchaseDate;
-    const purchasePriceINR =
-      rawResult.purchasePriceINR != null
-        ? String(rawResult.purchasePriceINR).replace(/[^\d]/g, '') || fallback.purchasePriceINR
-        : fallback.purchasePriceINR;
+    const res = await fetch(`${API_BASE_URL}/vision/detect-specs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'specs',
+        base64Image,
+        mimeType,
+        deviceCategory,
+        fileName,
+      }),
+    });
 
-    let detectedSpecs = '';
-    if (typeof rawResult.detectedSpecs === 'string') {
-      detectedSpecs = rawResult.detectedSpecs;
-    } else if (typeof rawResult.detectedSpecs === 'object' && rawResult.detectedSpecs !== null) {
-      detectedSpecs = Object.entries(rawResult.detectedSpecs)
-        .map(([k, v]) => `${k}: ${v}`)
-        .join(', ');
-    } else {
-      detectedSpecs = fallback.detectedSpecs || '';
+    if (res.ok) {
+      const json = await res.json();
+      const rawResult = json.data || json;
+      if (rawResult && (rawResult.brand || rawResult.model)) {
+        const brand = typeof rawResult.brand === 'string' && rawResult.brand.trim() ? rawResult.brand.trim() : fallback.brand;
+        const model = typeof rawResult.model === 'string' && rawResult.model.trim() ? rawResult.model.trim() : fallback.model;
+        const purchaseDate =
+          typeof rawResult.purchaseDate === 'string' && /^\d{4}-\d{2}$/.test(rawResult.purchaseDate)
+            ? rawResult.purchaseDate
+            : fallback.purchaseDate;
+        const purchasePriceINR =
+          rawResult.purchasePriceINR != null
+            ? String(rawResult.purchasePriceINR).replace(/[^\d]/g, '') || fallback.purchasePriceINR
+            : fallback.purchasePriceINR;
+
+        let detectedSpecs = '';
+        if (typeof rawResult.detectedSpecs === 'string') {
+          detectedSpecs = rawResult.detectedSpecs;
+        } else if (typeof rawResult.detectedSpecs === 'object' && rawResult.detectedSpecs !== null) {
+          detectedSpecs = Object.entries(rawResult.detectedSpecs)
+            .map(([k, v]) => `${k}: ${v}`)
+            .join(', ');
+        } else {
+          detectedSpecs = fallback.detectedSpecs || '';
+        }
+
+        let detectedDamage = '';
+        if (typeof rawResult.detectedDamage === 'string') {
+          detectedDamage = rawResult.detectedDamage;
+        } else if (Array.isArray(rawResult.detectedDamage)) {
+          detectedDamage = rawResult.detectedDamage.join(', ');
+        } else {
+          detectedDamage = fallback.detectedDamage || '';
+        }
+
+        const summary =
+          typeof rawResult.summary === 'string' && rawResult.summary.trim()
+            ? rawResult.summary.trim()
+            : `Identified ${brand} ${model}. Review details below.`;
+
+        return {
+          brand,
+          model,
+          purchaseDate,
+          purchasePriceINR,
+          warrantyStatus: rawResult.warrantyStatus || fallback.warrantyStatus,
+          priorRepairs: rawResult.priorRepairs || fallback.priorRepairs,
+          usageIntensity: rawResult.usageIntensity || fallback.usageIntensity,
+          detectedSpecs,
+          detectedDamage,
+          summary,
+        };
+      }
     }
-
-    let detectedDamage = '';
-    if (typeof rawResult.detectedDamage === 'string') {
-      detectedDamage = rawResult.detectedDamage;
-    } else if (Array.isArray(rawResult.detectedDamage)) {
-      detectedDamage = rawResult.detectedDamage.join(', ');
-    } else {
-      detectedDamage = fallback.detectedDamage || '';
-    }
-
-    const summary =
-      typeof rawResult.summary === 'string' && rawResult.summary.trim()
-        ? rawResult.summary.trim()
-        : `Identified ${brand} ${model}. Review details below.`;
-
-    return {
-      brand,
-      model,
-      purchaseDate,
-      purchasePriceINR,
-      warrantyStatus: rawResult.warrantyStatus || fallback.warrantyStatus,
-      priorRepairs: rawResult.priorRepairs || fallback.priorRepairs,
-      usageIntensity: rawResult.usageIntensity || fallback.usageIntensity,
-      detectedSpecs,
-      detectedDamage,
-      summary,
-    };
-  } catch (groqErr: any) {
-    console.warn('[visionDetector] Groq Multi-Vision attempt issue:', groqErr.message);
+  } catch (backendErr: any) {
+    console.info('[visionDetector] Backend proxy unavailable, using intelligent heuristic fallback');
   }
 
-  // 2. Secondary: Gemini Vision (if available)
-  try {
-    const geminiResult = await callGeminiVisionAPI(prompt, base64Image, mimeType, 300, 5000);
-    if (geminiResult && geminiResult.brand) {
-      return {
-        ...geminiResult,
-        brand: geminiResult.brand || fallback.brand,
-        model: geminiResult.model || fallback.model,
-      };
-    }
-  } catch {
-    // ignore
-  }
-
-  // 3. Fallback to smart heuristic specs
+  // 2. Fallback to smart heuristic specs (no exposed client keys)
   return fallback;
 }
 
@@ -673,60 +517,41 @@ export async function inspectHardwareDamageOrGlitch(
     confidence: 'high',
   };
 
-  const prompt = `You are a specialist hardware damage & electronic glitch diagnostic inspector.
-Analyze this ${isVideo ? 'video recording snapshot showing a dynamic glitch/defect' : 'photo showing physical hardware damage or display failure'} for a "${deviceCategory}".
-
-Common possible issues for ${deviceCategory}:
-- Display cracks, shattered front glass, bleeding OLED/LCD
-- Colored vertical or horizontal lines (pink, green, white lines across screen)
-- Backlight flicker, screen blackout, display tearing
-- Broken hinge, torn seal, fluid leak, water corrosion
-- Burnt or loose charging port, swollen battery casing
-
-Return ONLY a clean JSON object:
-{
-  "problemDescription": string (A professional, concise 1-2 sentence description of the observed glitch or physical damage that directly fills the problem description text box),
-  "matchedSymptomId": string (The most accurate symptom identifier from common rules e.g.: "screen_cracked", "lines_on_screen", "screen_issue", "not_charging", "water_damage", "one_side_silent", "overheating", "wont_turn_on", "leaking_water"),
-  "detectedDamage": string (Concise label of detected defect e.g. "Vertical green display lines with lower bezel glass crack"),
-  "suggestedSymptoms": string[] (Array of 2-3 common symptom names matching this issue),
-  "severity": "low" | "medium" | "high" | "critical",
-  "confidence": "high" | "medium" | "low"
-}`;
-
-  // 1. Primary: Groq Multi-Vision
+  // 1. Primary: Call Secure Backend Damage Vision Proxy (/vision/inspect-damage)
   try {
-    const raw = await callGroqVisionAPI(prompt, base64Image, mimeType, 350, 15000);
-    if (raw && raw.problemDescription) {
-      return {
-        problemDescription: raw.problemDescription,
-        matchedSymptomId: raw.matchedSymptomId || fallbackDamage.matchedSymptomId,
-        detectedDamage: raw.detectedDamage || fallbackDamage.detectedDamage,
-        suggestedSymptoms: Array.isArray(raw.suggestedSymptoms)
-          ? raw.suggestedSymptoms
-          : fallbackDamage.suggestedSymptoms,
-        severity: raw.severity || fallbackDamage.severity,
-        confidence: raw.confidence || fallbackDamage.confidence,
-      };
+    const res = await fetch(`${API_BASE_URL}/vision/inspect-damage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'damage',
+        base64Image,
+        mimeType,
+        deviceCategory,
+        isVideo,
+      }),
+    });
+
+    if (res.ok) {
+      const json = await res.json();
+      const raw = json.data || json;
+      if (raw && (raw.problemDescription || raw.matchedSymptomId)) {
+        return {
+          problemDescription: raw.problemDescription || fallbackDamage.problemDescription,
+          matchedSymptomId: raw.matchedSymptomId || fallbackDamage.matchedSymptomId,
+          detectedDamage: raw.detectedDamage || fallbackDamage.detectedDamage,
+          suggestedSymptoms: Array.isArray(raw.suggestedSymptoms)
+            ? raw.suggestedSymptoms
+            : fallbackDamage.suggestedSymptoms,
+          severity: raw.severity || fallbackDamage.severity,
+          confidence: raw.confidence || fallbackDamage.confidence,
+        };
+      }
     }
-  } catch (groqErr: any) {
-    console.warn('[visionDetector] Groq damage inspection issue:', groqErr.message);
+  } catch (backendErr: any) {
+    console.info('[visionDetector] Backend damage vision proxy unavailable, using heuristic fallback');
   }
 
-  // 2. Secondary: Gemini Vision (if available)
-  try {
-    const result = await callGeminiVisionAPI(prompt, base64Image, mimeType, 350, 5000);
-    return {
-      problemDescription: result.problemDescription || fallbackDamage.problemDescription,
-      matchedSymptomId: result.matchedSymptomId || fallbackDamage.matchedSymptomId,
-      detectedDamage: result.detectedDamage || fallbackDamage.detectedDamage,
-      suggestedSymptoms: result.suggestedSymptoms || fallbackDamage.suggestedSymptoms,
-      severity: result.severity || fallbackDamage.severity,
-      confidence: result.confidence || fallbackDamage.confidence,
-    };
-  } catch {
-    // ignore
-  }
-
+  // 2. Deterministic heuristic fallback (zero exposed client keys)
   return fallbackDamage;
 }
 

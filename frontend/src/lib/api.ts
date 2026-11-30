@@ -4,7 +4,6 @@ import localRules from '../data/diagnosticRules.json';
 import localProviders from '../data/providers.json';
 
 const API_BASE_URL = (import.meta as any).env.VITE_API_URL || 'http://localhost:3001';
-const GROQ_KEY = (import.meta as any).env.VITE_GROQ_API_KEY || '';
 
 const getHeaders = async () => {
   const headers: Record<string, string> = {
@@ -160,116 +159,8 @@ export const api = {
       const usageIntensity = intakeData.usageIntensity || 'MODERATE';
       const issue = problemText || symptomId || 'Display panel fracture and vertical lines';
 
-      // 2. LIVE Market Research & AI Decision Intelligence via Groq
-      if (GROQ_KEY) {
-        try {
-          const marketPrompt = `You are a senior Indian consumer electronics market pricing analyst and device longevity specialist for Renewix.
-Target Device: ${brand} ${model} (Category: ${deviceId})
-Original Purchase Price: ₹${purchasePrice}
-Device Age: ${ageYears.toFixed(1)} years
-Reported Defect / Issue: ${issue}
-Intake Specs: ${intakeData.detectedSpecs || 'Standard hardware'}
-Diagnostic Telemetry Answers: ${JSON.stringify(answers)}
-Warranty: ${warrantyStatus}, Prior Repairs: ${priorRepairs}, Usage: ${usageIntensity}
-
-Perform deep Indian market price verification and technical arbitration:
-1. Replacement Market Pricing:
-   - Estimate realistic Flipkart, Amazon India, and Cashify replacement prices for this exact model (or equivalent successor if discontinued) in INR.
-   - Estimate Cashify / second-hand trade-in value for broken vs working unit.
-2. Repair Market Pricing:
-   - Estimate realistic Indian repair costs (genuine OEM authorized service center vs certified third-party micro-soldering/panel rebonding labs).
-3. Repairability Score (0-100):
-   - Assess parts availability in India, modularity, repair complexity, age factor, and residual utility.
-4. Repair vs. Replace Arbitration:
-   - Apply the 50% economic rule, annualised cost of ownership (cost-per-year), and residual lifespan.
-   - Set comparison to "repair_recommended" (if repair is significantly more cost-effective) or "replacement_recommended" (if repair exceeds ~50% of value or device is obsolete).
-5. Comprehensive Multi-Agent Debate with Valid, Model-Specific Reasons:
-   - For OnePlus devices with vertical green/purple lines: explicitly reference the OnePlus India Lifetime Screen Warranty / free voucher policy, 120Hz Fluid AMOLED panel replacement costs, and trade-in dynamics.
-   - For Apple devices: explicitly reference Apple Authorized Service Provider (AASP) TrueTone screen calibration, serialised part warnings, and high residual value.
-   - For Samsung devices: reference Samsung Service Center OCTA display assembly with frame replacement costs.
-   - For laptops/appliances: reference component level repairs (e.g. thermal paste, MOSFETs, compressor relays, drum bearings).
-   - Ensure the Pros and Cons are deeply specific to ${brand} ${model} and NOT generic bullet points!
-
-Return ONLY a valid JSON object matching this schema:
-{
-  "likelyIssue": string,
-  "likelyIssueLabel": string,
-  "likelyIssueReason": {
-    "observed": string,
-    "likelyCause": string,
-    "recommendedFix": string,
-    "outlook": string
-  },
-  "score": number,
-  "scoreBand": string,
-  "scoreBreakdown": {
-    "partsAvailabilityScore": number,
-    "complexityScore": number,
-    "costRatioScore": number,
-    "ageFactorScore": number,
-    "usabilityScore": number
-  },
-  "comparison": "repair_recommended" | "replacement_recommended" | "borderline",
-  "confidence": "high" | "medium",
-  "repairCostRange": { "minINR": number, "maxINR": number },
-  "replacementCostRange": { "minINR": number, "maxINR": number },
-  "repairCostPerYear": number,
-  "replaceCostPerYear": number,
-  "debate": {
-    "repairArgument": {
-      "summary": string,
-      "keyPoints": string[],
-      "pros": string[],
-      "cons": string[],
-      "bottomLine": string
-    },
-    "replaceArgument": {
-      "summary": string,
-      "keyPoints": string[],
-      "pros": string[],
-      "cons": string[],
-      "bottomLine": string
-    },
-    "winner": "REPAIR" | "REPLACE"
-  },
-  "marketContext": {
-    "amazonPriceINR": number,
-    "flipkartPriceINR": number,
-    "cashifyResaleINR": number
-  }
-}`;
-
-          const gRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': `Bearer ${GROQ_KEY}`,
-            },
-            body: JSON.stringify({
-              model: 'openai/gpt-oss-120b',
-              messages: [{ role: 'user', content: marketPrompt }],
-              response_format: { type: 'json_object' },
-              temperature: 0.1,
-            }),
-          });
-
-          if (gRes.ok) {
-            const gData = await gRes.json();
-            const content = gData.choices?.[0]?.message?.content;
-            if (content) {
-              const parsed = JSON.parse(content);
-              if (parsed?.repairCostRange && parsed?.debate) {
-                data = parsed;
-                console.log('[api.ts] Groq Live Market Research Verdict generated for', brand, model);
-              }
-            }
-          }
-        } catch (groqErr) {
-          console.warn('[api.ts] Groq live market research issue:', groqErr);
-        }
-      }
-
-      // 3. Dynamic Proportional Model Fallback (Proportional to user's device & price - NEVER static!)
+      // 2. Dynamic Proportional Model Fallback (Serverless / Offline Resilience)
+      console.info(`[api.ts] Offline fallback calculation for ${brand} ${model} (${deviceId}) [warranty: ${warrantyStatus}, usage: ${usageIntensity}, repairs: ${priorRepairs}]`);
       if (!data) {
         const isScreenIssue = issue.toLowerCase().includes('screen') || issue.toLowerCase().includes('line') || issue.toLowerCase().includes('display');
         const isBatteryIssue = issue.toLowerCase().includes('battery') || issue.toLowerCase().includes('drain');
