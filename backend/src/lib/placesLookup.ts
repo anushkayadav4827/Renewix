@@ -118,17 +118,25 @@ function fetchWithTimeout(url: string, opts: RequestInit = {}) {
   return fetch(url, { ...opts, signal: ctrl.signal }).finally(() => clearTimeout(tid));
 }
 
-/** Reverse geocode coordinates into a human-friendly locality + city string */
+/** Reverse geocode coordinates into an exact street/neighbourhood + city string */
 async function reverseGeocodeNominatim(lat: number, lng: number): Promise<string | null> {
   try {
-    const url = `https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lng}&format=json&zoom=14`;
+    const url = `https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lng}&format=json&zoom=18`;
     const res = await fetchWithTimeout(url, {
       headers: { 'User-Agent': 'RenewixApp/1.0 (local repair lookup; no commercial use)' },
     });
     if (!res.ok) return null;
     const data = (await res.json()) as any;
     const addr = data?.address || {};
-    const area = addr.suburb || addr.neighbourhood || addr.quarter || addr.village || addr.town || '';
+    const area =
+      addr.neighbourhood ||
+      addr.suburb ||
+      addr.quarter ||
+      addr.residential ||
+      addr.village ||
+      addr.town ||
+      addr.road ||
+      '';
     const city = addr.city || addr.state_district || addr.county || addr.state || '';
     if (area && city && area.toLowerCase() !== city.toLowerCase()) {
       return `${area}, ${city}`;
@@ -220,10 +228,10 @@ async function fetchGooglePlacesNearby(
   }
 }
 
-/** Source 2: Live Google Maps via SerpApi (returns exact Google Maps shops, place_ids, ratings, hours, phones) */
+/** Source 2: Live Google Maps via SerpApi (supports exact @lat,lng OR fuzzy area/street queries) */
 async function fetchSerpApiGoogleMaps(
-  lat: number,
-  lng: number,
+  lat: number | undefined,
+  lng: number | undefined,
   query: string,
   deviceId: string,
   cityLabel: string
@@ -232,7 +240,11 @@ async function fetchSerpApiGoogleMaps(
   if (!serpKey) return [];
 
   try {
-    const url = `https://serpapi.com/search.json?engine=google_maps&q=${encodeURIComponent(query)}&ll=@${lat},${lng},14z&type=search&api_key=${serpKey}`;
+    const llParam =
+      lat !== undefined && lng !== undefined && !isNaN(lat) && !isNaN(lng)
+        ? `&ll=@${lat},${lng},15z`
+        : '';
+    const url = `https://serpapi.com/search.json?engine=google_maps&q=${encodeURIComponent(query)}${llParam}&type=search&api_key=${serpKey}`;
     const res = await fetchWithTimeout(url);
     if (!res.ok) return [];
     const data = (await res.json()) as any;
@@ -245,7 +257,10 @@ async function fetchSerpApiGoogleMaps(
         const sLat = r.gps_coordinates?.latitude;
         const sLng = r.gps_coordinates?.longitude;
         const address = r.address || cityLabel;
-        const distanceKm = sLat && sLng ? Number(haversineDistanceKm(lat, lng, sLat, sLng).toFixed(1)) : undefined;
+        const distanceKm =
+          lat !== undefined && lng !== undefined && sLat && sLng
+            ? Number(haversineDistanceKm(lat, lng, sLat, sLng).toFixed(1))
+            : undefined;
         const nameLower = String(r.title).toLowerCase();
         const typeLabel =
           nameLower.includes('authorized') || nameLower.includes('care') || nameLower.includes('apple') || nameLower.includes('service center')
@@ -253,7 +268,7 @@ async function fetchSerpApiGoogleMaps(
             : r.type || 'Google Maps Verified Repair Shop';
 
         return {
-          providerId: r.place_id ? `gm_${r.place_id}` : `gm_${idx}_${lat.toFixed(3)}`,
+          providerId: r.place_id ? `gm_${r.place_id}` : `gm_${idx}_${(sLat || 0).toFixed(3)}`,
           placeId: r.place_id,
           isMockData: false,
           name: r.title,
@@ -429,6 +444,8 @@ export async function getPlacesProviders(
   let targetLat = hasCoords ? lat : undefined;
   let targetLng = hasCoords ? lng : undefined;
   let resolvedLocation = city || 'Current Location';
+  const keyword = getDeviceSearchKeyword(deviceId);
+  const brandQuery = brand ? `${brand} authorized service center` : '';
 
   // 1. Resolve coordinates & human location label
   if (hasCoords && targetLat !== undefined && targetLng !== undefined) {
@@ -443,20 +460,19 @@ export async function getPlacesProviders(
     }
   }
 
-  // 2. Check coordinate-grid cache (2-hour TTL for live freshness)
-  const cacheGridKey =
-    targetLat !== undefined && targetLng !== undefined
-      ? `GRID#${targetLat.toFixed(2)}_${targetLng.toFixed(2)}_DEV#${deviceId.toLowerCase()}${brand ? `_BR#${brand.toLowerCase()}` : ''}`
-      : `CITY#${(city || '').toLowerCase()}_DEV#${deviceId.toLowerCase()}`;
+  // 2. Check cache (distinguish coordinate grid vs explicit area/road text query)
+  const cleanCitySlug = (city || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '_');
+  const cacheGridKey = hasCoords && targetLat !== undefined && targetLng !== undefined
+    ? `GRID#${targetLat.toFixed(2)}_${targetLng.toFixed(2)}_DEV#${deviceId.toLowerCase()}${brand ? `_BR#${brand.toLowerCase()}` : ''}`
+    : `TEXT#${cleanCitySlug}_DEV#${deviceId.toLowerCase()}${brand ? `_BR#${brand.toLowerCase()}` : ''}`;
 
   try {
     const cached = await getItem<PlacesCache>({
       TableName: TABLE_NAME,
-      Key: { PK: 'CACHE#PLACES_V2', SK: cacheGridKey },
+      Key: { PK: 'CACHE#PLACES_V3', SK: cacheGridKey },
     });
     if (cached && cached.ttl * 1000 > Date.now() && Array.isArray(cached.providers) && cached.providers.length > 0) {
       console.info(`[placesLookup] Cache hit (${cacheGridKey}): ${cached.providers.length} providers`);
-      // Re-calculate exact distance from user's exact live coords if GPS moved within the grid
       const updated = targetLat !== undefined && targetLng !== undefined
         ? cached.providers.map((p) => {
             if (p.lat && p.lng) {
@@ -476,55 +492,95 @@ export async function getPlacesProviders(
     // Cache read optional
   }
 
-  // 3. Live Parallel Lookup: Google Places + SerpApi Google Maps + OpenStreetMap Overpass
-  if (targetLat !== undefined && targetLng !== undefined) {
-    const keyword = getDeviceSearchKeyword(deviceId);
-    const brandQuery = brand ? `${brand} authorized service center` : '';
+  // 3A. Live Parallel Lookup when targetLat/targetLng are known
+  let combined: any[] = [];
 
-    console.info(`[placesLookup] Live multi-source search at (${targetLat.toFixed(4)}, ${targetLng.toFixed(4)}) [${resolvedLocation}] for "${keyword}"`);
+  if (targetLat !== undefined && targetLng !== undefined) {
+    // If user typed a specific street/locality (e.g. "Bannerghatta Road" or "Yelachenahalli"), include it in the Google Maps query so Google Maps anchors to that exact locality!
+    const locationTextQuery = !hasCoords && city ? `${keyword} in ${city}` : `${keyword} service center`;
+    const locationBrandQuery = brand ? (!hasCoords && city ? `${brand} service center in ${city}` : brandQuery) : '';
+
+    console.info(`[placesLookup] Live search at (${targetLat.toFixed(4)}, ${targetLng.toFixed(4)}) [${resolvedLocation}] query="${locationTextQuery}"`);
 
     const queries: Promise<any[]>[] = [
       fetchGooglePlacesNearby(targetLat, targetLng, keyword, deviceId, resolvedLocation),
-      fetchSerpApiGoogleMaps(targetLat, targetLng, `${keyword} service center`, deviceId, resolvedLocation),
+      fetchSerpApiGoogleMaps(hasCoords ? targetLat : undefined, hasCoords ? targetLng : undefined, locationTextQuery, deviceId, resolvedLocation),
       fetchOverpassNearby(targetLat, targetLng, deviceId, resolvedLocation),
     ];
 
-    if (brandQuery) {
-      queries.push(fetchSerpApiGoogleMaps(targetLat, targetLng, brandQuery, deviceId, resolvedLocation));
+    if (locationBrandQuery) {
+      queries.push(
+        fetchSerpApiGoogleMaps(hasCoords ? targetLat : undefined, hasCoords ? targetLng : undefined, locationBrandQuery, deviceId, resolvedLocation)
+      );
     }
 
     const results = await Promise.all(queries);
-    const combined = results.flat();
-
-    if (combined.length > 0) {
-      const sorted = deduplicateAndSortProviders(combined, targetLat, targetLng);
-      console.info(`[placesLookup] Live merged total: ${sorted.length} shops near ${resolvedLocation}`);
-
-      try {
-        const ttl = Math.floor(Date.now() / 1000) + 2 * 60 * 60; // 2 hours
-        await putItem({
-          TableName: TABLE_NAME,
-          Item: {
-            PK: 'CACHE#PLACES_V2',
-            SK: cacheGridKey,
-            city: resolvedLocation,
-            deviceId,
-            providers: sorted,
-            resolvedLocation,
-            coords: { lat: targetLat, lng: targetLng },
-            ttl,
-          },
-        });
-      } catch {
-        // Cache write failure is non-fatal
-      }
-
-      return {
-        providers: sorted,
-        resolvedLocation,
-        coords: { lat: targetLat, lng: targetLng },
-      };
+    combined = results.flat();
+  } else if (city) {
+    // 3B. Nominatim failed (e.g. phonetic spelling "Banargatha road" or hyper-local landmark).
+    // Let Google Maps natively resolve the location & return real shops!
+    console.info(`[placesLookup] Nominatim missed "${city}". Querying Google Maps directly...`);
+    const textQueries: Promise<any[]>[] = [
+      fetchSerpApiGoogleMaps(undefined, undefined, `${keyword} in ${city}`, deviceId, city),
+    ];
+    if (brandQuery) {
+      textQueries.push(fetchSerpApiGoogleMaps(undefined, undefined, `${brand} service center in ${city}`, deviceId, city));
     }
+
+    const textResults = await Promise.all(textQueries);
+    combined = textResults.flat();
+
+    // Compute centroid coordinates from the returned Google Maps shops & reverse-geocode clean locality
+    const withCoords = combined.filter((p) => typeof p.lat === 'number' && typeof p.lng === 'number');
+    if (withCoords.length > 0) {
+      const avgLat = withCoords.reduce((s, p) => s + p.lat, 0) / withCoords.length;
+      const avgLng = withCoords.reduce((s, p) => s + p.lng, 0) / withCoords.length;
+      targetLat = avgLat;
+      targetLng = avgLng;
+
+      const rev = await reverseGeocodeNominatim(avgLat, avgLng);
+      resolvedLocation = rev || city;
+
+      // Enrich with distanceKm from resolved center and fetch OSM shops around that center too
+      combined = combined.map((p) => ({
+        ...p,
+        city: resolvedLocation,
+        distanceKm: p.lat && p.lng ? Number(haversineDistanceKm(avgLat, avgLng, p.lat, p.lng).toFixed(1)) : undefined,
+      }));
+
+      const osmExtra = await fetchOverpassNearby(avgLat, avgLng, deviceId, resolvedLocation);
+      combined.push(...osmExtra);
+    }
+  }
+
+  if (combined.length > 0) {
+    const sorted = deduplicateAndSortProviders(combined, targetLat, targetLng);
+    console.info(`[placesLookup] Live merged total: ${sorted.length} shops near ${resolvedLocation}`);
+
+    try {
+      const ttl = Math.floor(Date.now() / 1000) + 2 * 60 * 60; // 2 hours
+      await putItem({
+        TableName: TABLE_NAME,
+        Item: {
+          PK: 'CACHE#PLACES_V3',
+          SK: cacheGridKey,
+          city: resolvedLocation,
+          deviceId,
+          providers: sorted,
+          resolvedLocation,
+          coords: targetLat && targetLng ? { lat: targetLat, lng: targetLng } : undefined,
+          ttl,
+        },
+      });
+    } catch {
+      // Cache write failure is non-fatal
+    }
+
+    return {
+      providers: sorted,
+      resolvedLocation,
+      coords: targetLat && targetLng ? { lat: targetLat, lng: targetLng } : undefined,
+    };
   }
 
   // 4. Final Emergency Fallback (only when ALL live APIs fail/timeout)

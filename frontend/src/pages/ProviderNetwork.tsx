@@ -68,6 +68,7 @@ export default function ProviderNetwork() {
   const [activeFilter, setActiveFilter] = useState<'all' | 'authorized' | 'express' | 'doorstep'>('all');
   const [gpsActive, setGpsActive] = useState(() => !!sessionStorage.getItem('userCoords'));
   const [gpsLoading, setGpsLoading] = useState(false);
+  const [gpsAccuracy, setGpsAccuracy] = useState<number | null>(null);
   const [gpsError, setGpsError] = useState('');
 
   // Booking Modal State
@@ -89,6 +90,7 @@ export default function ProviderNetwork() {
   // Fetch providers for a city or exact GPS coordinates
   const fetchProvidersForCity = (city: string, lat?: number, lng?: number) => {
     setLoading(true);
+    setProviders([]);
     api
       .getProviders(deviceId, city, lat, lng, deviceBrand)
       .then((res) => {
@@ -96,9 +98,12 @@ export default function ProviderNetwork() {
         const resolvedLoc = res.data?.resolvedLocation;
         const resolvedCoords = res.data?.coords;
 
-        if (resolvedLoc && (lat !== undefined || !city)) {
+        if (resolvedLoc) {
           setSelectedCity(resolvedLoc);
           sessionStorage.setItem('selectedProviderCity', resolvedLoc);
+        } else if (city) {
+          setSelectedCity(city);
+          sessionStorage.setItem('selectedProviderCity', city);
         }
         if (resolvedCoords && resolvedCoords.lat && resolvedCoords.lng && lat === undefined) {
           setUserCoords(resolvedCoords);
@@ -143,6 +148,7 @@ export default function ProviderNetwork() {
 
   const handleCityChange = (city: string) => {
     setGpsActive(false);
+    setGpsAccuracy(null);
     setGpsError('');
     setUserCoords(null);
     sessionStorage.removeItem('userCoords');
@@ -169,24 +175,32 @@ export default function ProviderNetwork() {
     setGpsError('');
     navigator.geolocation.getCurrentPosition(
       (position) => {
-        const { latitude, longitude } = position.coords;
+        const { latitude, longitude, accuracy } = position.coords;
         const coords = { lat: latitude, lng: longitude };
         setUserCoords(coords);
+        setGpsAccuracy(accuracy ? Math.round(accuracy) : null);
         sessionStorage.setItem('userCoords', JSON.stringify(coords));
         setGpsActive(true);
         setGpsLoading(false);
+
+        if (accuracy && accuracy > 2000 && !silent) {
+          setGpsError(
+            `Note: Your device reported an approximate network/IP location (±${(accuracy / 1000).toFixed(1)} km radius). For street-exact results in your neighborhood (e.g. Yelachenahalli, Bannerghatta Road), type your exact area below and click Search Location.`
+          );
+        }
+
         fetchProvidersForCity('', latitude, longitude);
       },
       (err) => {
         console.warn('GPS position error:', err);
         setGpsLoading(false);
         if (!silent) {
-          setGpsError('Location permission denied or unavailable. Search your area or pick a city below.');
+          setGpsError('Location permission denied or unavailable. Search your exact area or pick a city below.');
           const fallbackCity = sessionStorage.getItem('selectedProviderCity') || intakeData.city || 'Bengaluru';
           fetchProvidersForCity(fallbackCity);
         }
       },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
     );
   };
 
@@ -312,7 +326,11 @@ export default function ProviderNetwork() {
                 {gpsActive && (
                   <span className="text-[10px] bg-[#D9E5C4] text-[#103D29] px-2.5 py-0.5 rounded-full font-extrabold border border-[#103D29]/20 flex items-center gap-1.5">
                     <span className="w-1.5 h-1.5 rounded-full bg-[#10B981] animate-ping" />
-                    GPS Connected
+                    {gpsAccuracy && gpsAccuracy > 2000
+                      ? `IP Area Fix (±${(gpsAccuracy / 1000).toFixed(1)} km)`
+                      : gpsAccuracy
+                      ? `GPS Exact (±${gpsAccuracy}m)`
+                      : 'GPS Connected'}
                   </span>
                 )}
               </div>
