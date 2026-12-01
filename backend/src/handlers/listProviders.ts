@@ -23,16 +23,24 @@ export const handler: APIGatewayProxyHandlerV2 = async (event: APIGatewayProxyEv
   try {
     const deviceId = event.queryStringParameters?.device;
     const city = event.queryStringParameters?.city;
+    const latStr = event.queryStringParameters?.lat;
+    const lngStr = event.queryStringParameters?.lng;
+    const brand = event.queryStringParameters?.brand;
+
+    const lat = latStr !== undefined ? parseFloat(latStr) : undefined;
+    const lng = lngStr !== undefined ? parseFloat(lngStr) : undefined;
 
     if (!deviceId) {
       return validationError('Query parameter "device" is required (e.g. ?device=laptop)');
     }
 
-    if (city) {
-      const placesResult = await getPlacesProviders(city, deviceId);
-      if (placesResult && placesResult.length > 0) {
+    if (city || (lat !== undefined && lng !== undefined && !isNaN(lat) && !isNaN(lng))) {
+      const placesResult = await getPlacesProviders(city || '', deviceId, lat, lng, brand);
+      if (placesResult && placesResult.providers.length > 0) {
         return ok({
-          providers: placesResult,
+          providers: placesResult.providers,
+          resolvedLocation: placesResult.resolvedLocation,
+          coords: placesResult.coords,
           isMockData: false,
           disclaimerLabel: undefined,
         });

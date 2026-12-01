@@ -12,6 +12,8 @@ import {
   RefreshCw,
   Trash2,
   Info,
+  Navigation,
+  Loader2,
 } from 'lucide-react';
 import {
   resizeAndCompressImage,
@@ -188,8 +190,46 @@ export default function DeviceIntake() {
     if (cameraInputRef.current) cameraInputRef.current.value = '';
   };
 
+  const [detectingCityGps, setDetectingCityGps] = useState(false);
+
+  const handleDetectCityGPS = () => {
+    if (!navigator.geolocation) return;
+    setDetectingCityGps(true);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const { latitude, longitude } = pos.coords;
+        sessionStorage.setItem('userCoords', JSON.stringify({ lat: latitude, lng: longitude }));
+        try {
+          const res = await fetch(`https://nominatim.openstreetmap.org/reverse?lat=${latitude}&lon=${longitude}&format=json&zoom=14`);
+          if (res.ok) {
+            const data = await res.json();
+            const addr = data?.address || {};
+            const area = addr.suburb || addr.neighbourhood || addr.town || addr.village || '';
+            const city = addr.city || addr.state_district || addr.state || '';
+            const label = area && city && area.toLowerCase() !== city.toLowerCase() ? `${area}, ${city}` : city || area || 'Current Location';
+            setFormData((prev) => ({ ...prev, city: label }));
+            sessionStorage.setItem('selectedProviderCity', label);
+          }
+        } catch {
+          setFormData((prev) => ({ ...prev, city: 'Current GPS Location' }));
+        } finally {
+          setDetectingCityGps(false);
+        }
+      },
+      () => {
+        setDetectingCityGps(false);
+      },
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+
+    // Sync city selection for ProviderNetwork
+    if (formData.city.trim()) {
+      sessionStorage.setItem('selectedProviderCity', formData.city.trim());
+    }
 
     // Calculate dynamic ageYears from purchaseDate
     let computedAgeYears = 0;
@@ -484,14 +524,25 @@ export default function DeviceIntake() {
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-extrabold uppercase tracking-wider text-[#17251D]">City (For local verified repair shops) *</label>
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-extrabold uppercase tracking-wider text-[#17251D]">City / Area (For local verified repair shops) *</label>
+                <button
+                  type="button"
+                  onClick={handleDetectCityGPS}
+                  disabled={detectingCityGps}
+                  className="text-[11px] font-extrabold text-[#103D29] hover:text-[#174C32] bg-[#D9E5C4]/70 hover:bg-[#D9E5C4] px-2.5 py-1 rounded-lg flex items-center gap-1 transition-all cursor-pointer disabled:opacity-50"
+                >
+                  {detectingCityGps ? <Loader2 className="w-3 h-3 animate-spin" /> : <Navigation className="w-3 h-3" />}
+                  <span>{detectingCityGps ? 'Detecting...' : 'Detect Live GPS'}</span>
+                </button>
+              </div>
               <input
                 type="text"
                 name="city"
                 value={formData.city}
                 onChange={handleChange}
                 className="w-full bg-white border-2 border-[#103D29]/20 rounded-xl p-3 text-sm sm:text-base text-[#17251D] font-bold focus:outline-none focus:border-[#103D29] focus:ring-2 focus:ring-[#103D29]/20 placeholder:text-[#68736A]/60 transition-all"
-                placeholder="e.g., Bengaluru, Mumbai, Delhi, Hyderabad"
+                placeholder="e.g., Koramangala Bengaluru, Andheri Mumbai, Delhi, or click Detect Live GPS"
                 required
               />
             </div>

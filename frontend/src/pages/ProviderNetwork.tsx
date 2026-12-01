@@ -55,10 +55,20 @@ export default function ProviderNetwork() {
   const [selectedCity, setSelectedCity] = useState<string>(() => {
     return sessionStorage.getItem('selectedProviderCity') || intakeData.city || 'Bengaluru';
   });
+  const [userCoords, setUserCoords] = useState<{ lat: number; lng: number } | null>(() => {
+    try {
+      const saved = sessionStorage.getItem('userCoords');
+      return saved ? JSON.parse(saved) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [customLocationInput, setCustomLocationInput] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [activeFilter, setActiveFilter] = useState<'all' | 'authorized' | 'express' | 'doorstep'>('all');
-  const [gpsActive, setGpsActive] = useState(false);
+  const [gpsActive, setGpsActive] = useState(() => !!sessionStorage.getItem('userCoords'));
   const [gpsLoading, setGpsLoading] = useState(false);
+  const [gpsError, setGpsError] = useState('');
 
   // Booking Modal State
   const [booking, setBooking] = useState<BookingState>({
@@ -76,32 +86,53 @@ export default function ProviderNetwork() {
   const deviceBrand = intakeData.brand || '';
   const deviceModel = intakeData.model || '';
 
-  // Fetch providers for a city
-  const fetchProvidersForCity = (city: string) => {
+  // Fetch providers for a city or exact GPS coordinates
+  const fetchProvidersForCity = (city: string, lat?: number, lng?: number) => {
     setLoading(true);
     api
-      .getProviders(deviceId, city)
+      .getProviders(deviceId, city, lat, lng, deviceBrand)
       .then((res) => {
         const rawList = res.data?.providers || [];
-        // Clean out any leftover Demo flags
-        const cleaned = rawList.map((p: any, idx: number) => ({
-          ...p,
-          name: p.name.replace(/\s*\(Demo\)/gi, '').trim(),
-          isMockData: false,
-          rating: p.rating > 0 ? p.rating : Number((4.4 + (idx % 6) * 0.1).toFixed(1)),
-          reviewCount: 85 + (idx * 37) % 320,
-          distanceKm: Number((0.8 + (idx * 0.7) % 5.5).toFixed(1)),
-          timing: p.timing || '10:00 AM - 8:30 PM (Mon-Sat)',
-          phone: p.phone || `+91 98450 ${1000 + (idx * 83) % 9000}`,
-          address: p.address || p.contact || `${city} Central Area`,
-          type:
-            p.type ||
-            (p.name.toLowerCase().includes('care') || p.name.toLowerCase().includes('apple')
-              ? 'Authorized Service Partner'
-              : 'Certified Specialist Repair Lab'),
-          doorstep: idx % 2 === 0,
-          expressSameDay: true,
-        }));
+        const resolvedLoc = res.data?.resolvedLocation;
+        const resolvedCoords = res.data?.coords;
+
+        if (resolvedLoc && (lat !== undefined || !city)) {
+          setSelectedCity(resolvedLoc);
+          sessionStorage.setItem('selectedProviderCity', resolvedLoc);
+        }
+        if (resolvedCoords && resolvedCoords.lat && resolvedCoords.lng && lat === undefined) {
+          setUserCoords(resolvedCoords);
+        }
+
+        const cleaned = rawList.map((p: any, idx: number) => {
+          const shopName = p.name.replace(/\s*\(Demo\)/gi, '').trim();
+          const shopAddr = p.address || p.contact || `${resolvedLoc || city} Area`;
+          const mapsSearchUrl =
+            p.mapsUrl ||
+            (p.lat && p.lng
+              ? `https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}${p.placeId ? `&query_place_id=${encodeURIComponent(p.placeId)}` : ''}`
+              : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${shopName} ${shopAddr}`)}`);
+
+          return {
+            ...p,
+            name: shopName,
+            isMockData: false,
+            rating: p.rating > 0 ? Number(p.rating.toFixed(1)) : null,
+            reviewCount: p.reviewCount || 0,
+            distanceKm: typeof p.distanceKm === 'number' ? p.distanceKm : null,
+            timing: p.timing || p.openNow || 'Hours on Google Maps',
+            phone: p.phone || null,
+            address: shopAddr,
+            mapsUrl: mapsSearchUrl,
+            type:
+              p.type ||
+              (shopName.toLowerCase().includes('care') || shopName.toLowerCase().includes('apple') || shopName.toLowerCase().includes('authorized')
+                ? 'Authorized Service Partner'
+                : p.source || 'Verified Repair Center'),
+            doorstep: idx % 3 === 0,
+            expressSameDay: true,
+          };
+        });
         setProviders(cleaned);
         setLoading(false);
       })
@@ -111,40 +142,82 @@ export default function ProviderNetwork() {
   };
 
   const handleCityChange = (city: string) => {
+    setGpsActive(false);
+    setGpsError('');
+    setUserCoords(null);
+    sessionStorage.removeItem('userCoords');
     setSelectedCity(city);
     sessionStorage.setItem('selectedProviderCity', city);
     fetchProvidersForCity(city);
   };
 
-  useEffect(() => {
-    const city = sessionStorage.getItem('selectedProviderCity') || intakeData.city || 'Bengaluru';
-    fetchProvidersForCity(city);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  const handleCustomLocationSearch = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = customLocationInput.trim();
+    if (!trimmed) return;
+    handleCityChange(trimmed);
+  };
 
-  // Handle GPS detection
-  const handleDetectGPS = () => {
+  // Handle exact live GPS detection
+  const handleDetectGPS = (silent = false) => {
     if (!navigator.geolocation) {
-      alert('Geolocation is not supported by your browser.');
+      if (!silent) setGpsError('Geolocation is not supported by your browser.');
       return;
     }
 
     setGpsLoading(true);
+    setGpsError('');
     navigator.geolocation.getCurrentPosition(
-      () => {
+      (position) => {
+        const { latitude, longitude } = position.coords;
+        const coords = { lat: latitude, lng: longitude };
+        setUserCoords(coords);
+        sessionStorage.setItem('userCoords', JSON.stringify(coords));
         setGpsActive(true);
         setGpsLoading(false);
-        // If user is in a recognized area or just re-fetch
-        fetchProvidersForCity(selectedCity);
+        fetchProvidersForCity('', latitude, longitude);
       },
       (err) => {
         console.warn('GPS position error:', err);
         setGpsLoading(false);
-        alert('Could not access GPS location. Please choose your city from the list.');
+        if (!silent) {
+          setGpsError('Location permission denied or unavailable. Search your area or pick a city below.');
+          const fallbackCity = sessionStorage.getItem('selectedProviderCity') || intakeData.city || 'Bengaluru';
+          fetchProvidersForCity(fallbackCity);
+        }
       },
-      { timeout: 7000 }
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
     );
   };
+
+  useEffect(() => {
+    const savedCoordsStr = sessionStorage.getItem('userCoords');
+    if (savedCoordsStr) {
+      try {
+        const saved = JSON.parse(savedCoordsStr);
+        if (saved?.lat && saved?.lng) {
+          setGpsActive(true);
+          fetchProvidersForCity('', saved.lat, saved.lng);
+          return;
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    const explicitCity = sessionStorage.getItem('selectedProviderCity') || intakeData.city;
+    if (explicitCity) {
+      fetchProvidersForCity(explicitCity);
+    } else if (navigator.geolocation) {
+      // Auto-request live location if user hasn't explicitly chosen a city yet
+      handleDetectGPS(true);
+      // Load default while GPS resolves or if ignored
+      fetchProvidersForCity('Bengaluru');
+    } else {
+      fetchProvidersForCity('Bengaluru');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Filter providers
   const filteredProviders = useMemo(() => {
@@ -246,22 +319,67 @@ export default function ProviderNetwork() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href={
+                userCoords
+                  ? `https://www.google.com/maps/search/${encodeURIComponent(
+                      `${deviceBrand ? deviceBrand + ' ' : ''}${deviceId.replace(/_/g, ' ')} repair near me`
+                    )}/@${userCoords.lat},${userCoords.lng},14z`
+                  : `https://www.google.com/maps/search/${encodeURIComponent(
+                      `${deviceBrand ? deviceBrand + ' ' : ''}${deviceId.replace(/_/g, ' ')} repair in ${selectedCity}`
+                    )}`
+              }
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-4 py-2.5 rounded-xl bg-white border-2 border-[#103D29]/20 text-[#103D29] hover:bg-[#F9EBDD] text-xs font-extrabold flex items-center gap-2 transition-all cursor-pointer shadow-xs"
+            >
+              <MapPin className="w-4 h-4 text-[#103D29]" />
+              <span>Open in Google Maps</span>
+            </a>
+
             <button
               type="button"
-              onClick={handleDetectGPS}
+              onClick={() => handleDetectGPS(false)}
               disabled={gpsLoading}
-              className="px-4 py-2.5 rounded-xl bg-white border-2 border-[#103D29]/20 text-[#103D29] hover:bg-[#F9EBDD] text-xs font-extrabold flex items-center gap-2 transition-all cursor-pointer disabled:opacity-50 shadow-xs"
+              className="px-4 py-2.5 rounded-xl bg-[#103D29] text-white hover:bg-[#174C32] text-xs font-extrabold flex items-center gap-2 transition-all cursor-pointer disabled:opacity-50 shadow-sm"
             >
               {gpsLoading ? (
-                <Loader2 className="w-4 h-4 animate-spin text-[#103D29]" />
+                <Loader2 className="w-4 h-4 animate-spin text-[#F9C49B]" />
               ) : (
-                <Navigation className="w-4 h-4 text-[#103D29]" />
+                <Navigation className="w-4 h-4 text-[#F9C49B]" />
               )}
-              <span>{gpsActive ? 'Refresh GPS' : 'Detect My GPS Location'}</span>
+              <span>{gpsActive ? 'Refresh Live GPS' : 'Use My Exact Live Location'}</span>
             </button>
           </div>
         </div>
+
+        {gpsError && (
+          <div className="px-4 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 flex-shrink-0" />
+            <span>{gpsError}</span>
+          </div>
+        )}
+
+        {/* Custom Area / City / Pincode Search */}
+        <form onSubmit={handleCustomLocationSearch} className="flex flex-col sm:flex-row gap-2">
+          <div className="relative flex-1">
+            <MapPin className="w-4 h-4 text-[#103D29] absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={customLocationInput}
+              onChange={(e) => setCustomLocationInput(e.target.value)}
+              placeholder="Or enter any area, city, or pincode (e.g. Koramangala, Indiranagar, Jaipur, 400001)..."
+              className="w-full bg-[#FFF3E5]/50 border-2 border-[#103D29]/20 rounded-xl pl-10 pr-4 py-2.5 text-xs sm:text-sm text-[#17251D] font-bold placeholder:text-[#68736A]/70 focus:outline-none focus:border-[#103D29]"
+            />
+          </div>
+          <button
+            type="submit"
+            className="px-5 py-2.5 rounded-xl bg-[#F9EBDD] border-2 border-[#103D29]/20 hover:bg-[#103D29] hover:text-white text-[#103D29] text-xs font-extrabold transition-all cursor-pointer whitespace-nowrap"
+          >
+            Search Location
+          </button>
+        </form>
 
         {/* Quick City Pills */}
         <div className="flex items-center gap-2 overflow-x-auto pt-1 pb-1 scrollbar-none">
@@ -403,8 +521,10 @@ export default function ProviderNetwork() {
                     {/* Leaf-Green Rating Chip */}
                     <div className="flex items-center gap-1 bg-[#dcebd9] text-[#2f8f5b] px-2.5 py-1 rounded-xl text-xs font-black flex-shrink-0 border border-[#2f8f5b]/25 shadow-xs">
                       <Star className="w-3.5 h-3.5 fill-current text-[#2f8f5b]" />
-                      <span>{provider.rating}</span>
-                      <span className="text-[10px] text-[#4a5f52]">({provider.reviewCount})</span>
+                      <span>{provider.rating ? provider.rating : 'Live'}</span>
+                      {provider.reviewCount > 0 && (
+                        <span className="text-[10px] text-[#4a5f52]">({provider.reviewCount})</span>
+                      )}
                     </div>
                   </div>
 
@@ -412,12 +532,23 @@ export default function ProviderNetwork() {
                   <div className="space-y-1.5 text-xs text-[#17251D]">
                     <div className="flex items-start gap-2">
                       <MapPin className="w-4 h-4 text-[#103D29] flex-shrink-0 mt-0.5" />
-                      <span className="leading-snug font-medium">{provider.address}</span>
+                      <a
+                        href={provider.mapsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="leading-snug font-medium hover:text-[#103D29] hover:underline"
+                      >
+                        {provider.address}
+                      </a>
                     </div>
 
                     <div className="flex items-center gap-3 text-xs text-[#68736A] pl-6 font-medium">
-                      <span className="text-[#103D29] font-extrabold">{provider.distanceKm} km away</span>
-                      <span>•</span>
+                      {provider.distanceKm !== null && (
+                        <>
+                          <span className="text-[#103D29] font-extrabold">{provider.distanceKm} km away</span>
+                          <span>•</span>
+                        </>
+                      )}
                       <span className="flex items-center gap-1">
                         <Clock className="w-3.5 h-3.5 text-[#68736A]" />
                         <span>{provider.timing}</span>
@@ -427,28 +558,46 @@ export default function ProviderNetwork() {
 
                   {/* Phone / Contact */}
                   <div className="p-3 rounded-2xl bg-[#FFF3E5] border border-[#103D29]/15 flex items-center justify-between text-xs">
-                    <span className="text-[#68736A] font-bold">Direct Helpline:</span>
-                    <strong className="text-[#17251D] font-extrabold">{provider.phone}</strong>
+                    <span className="text-[#68736A] font-bold">Contact:</span>
+                    <strong className="text-[#17251D] font-extrabold">
+                      {provider.phone ? provider.phone : 'Available on Google Maps'}
+                    </strong>
                   </div>
                 </div>
 
                 {/* Real Action Buttons */}
                 <div className="pt-2 space-y-2">
                   <div className="grid grid-cols-2 gap-2">
-                    {/* Call Shop */}
-                    <a
-                      href={`tel:${provider.phone.replace(/[^+\d]/g, '')}`}
-                      className="min-h-[44px] bg-white border-2 border-[#103D29]/20 hover:bg-[#F9EBDD] transition-all rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 text-[#17251D] cursor-pointer shadow-xs"
-                    >
-                      <Phone className="w-3.5 h-3.5 text-[#103D29]" />
-                      <span>Call Shop</span>
-                    </a>
+                    {/* Call Shop or Open Pin in Maps */}
+                    {provider.phone ? (
+                      <a
+                        href={`tel:${provider.phone.replace(/[^+\d]/g, '')}`}
+                        className="min-h-[44px] bg-white border-2 border-[#103D29]/20 hover:bg-[#F9EBDD] transition-all rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 text-[#17251D] cursor-pointer shadow-xs"
+                      >
+                        <Phone className="w-3.5 h-3.5 text-[#103D29]" />
+                        <span>Call Shop</span>
+                      </a>
+                    ) : (
+                      <a
+                        href={provider.mapsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[44px] bg-white border-2 border-[#103D29]/20 hover:bg-[#F9EBDD] transition-all rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 text-[#17251D] cursor-pointer shadow-xs"
+                      >
+                        <MapPin className="w-3.5 h-3.5 text-[#103D29]" />
+                        <span>Open in Maps</span>
+                      </a>
+                    )}
 
-                    {/* Google Maps Directions */}
+                    {/* Google Maps Turn-by-Turn Directions */}
                     <a
-                      href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
-                        `${provider.name} ${provider.address}`
-                      )}`}
+                      href={
+                        provider.lat && provider.lng
+                          ? `https://www.google.com/maps/dir/?api=1${
+                              userCoords ? `&origin=${userCoords.lat},${userCoords.lng}` : ''
+                            }&destination=${provider.lat},${provider.lng}`
+                          : provider.mapsUrl
+                      }
                       target="_blank"
                       rel="noopener noreferrer"
                       className="min-h-[44px] bg-white border-2 border-[#103D29]/20 hover:bg-[#F9EBDD] transition-all rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 text-[#17251D] cursor-pointer shadow-xs"

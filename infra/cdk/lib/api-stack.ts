@@ -48,6 +48,7 @@ export class ApiStack extends cdk.Stack {
         GROQ_MODEL_ID: process.env.GROQ_MODEL_ID || '',
         GEMINI_API_KEY: process.env.GEMINI_API_KEY || '',
         SERPAPI_KEY: process.env.SERPAPI_KEY || '',
+        GOOGLE_PLACE_API: process.env.GOOGLE_PLACE_API || '',
       },
       bundling: {
         minify: true,

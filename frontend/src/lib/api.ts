@@ -261,21 +261,152 @@ export const api = {
     };
   },
 
-  async getProviders(deviceId: string, city?: string) {
+  async getProviders(deviceId: string, city?: string, lat?: number, lng?: number, brand?: string) {
     try {
       const url = new URL(`${API_BASE_URL}/providers`);
       url.searchParams.append('device', deviceId);
       if (city) url.searchParams.append('city', city);
+      if (lat !== undefined && lng !== undefined && !isNaN(lat) && !isNaN(lng)) {
+        url.searchParams.append('lat', String(lat));
+        url.searchParams.append('lng', String(lng));
+      }
+      if (brand) url.searchParams.append('brand', brand);
+
       const res = await fetch(url.toString(), { headers: await getHeaders() });
       if (res.ok) {
         const json = await res.json();
-        return {
-          ...json,
-          data: json.data || json,
-        };
+        const payload = json.data || json;
+        const providers = payload.providers || [];
+        // Require real coordinate-aware results so stale legacy lists never override live search
+        const hasCoordsInResult = providers.some((p: any) => typeof p.lat === 'number' && typeof p.lng === 'number');
+        if (providers.length > 0 && hasCoordsInResult) {
+          return {
+            ...json,
+            data: payload,
+          };
+        }
       }
     } catch {
-      console.info('[api.ts] Standalone mode: loading local providers directory');
+      console.info('[api.ts] Backend unreachable, switching to live OpenStreetMap Overpass lookup');
+    }
+
+    // Client-side Live OpenStreetMap Fallback (Zero API Keys Required)
+    try {
+      let targetLat = lat;
+      let targetLng = lng;
+      let resolvedLocation = city || 'Current Location';
+
+      if (targetLat !== undefined && targetLng !== undefined && !isNaN(targetLat) && !isNaN(targetLng)) {
+        try {
+          const revRes = await fetch(`https://nominatim.openstreetmap.org/reverse?lat=${targetLat}&lon=${targetLng}&format=json&zoom=14`);
+          if (revRes.ok) {
+            const revData = await revRes.json();
+            const addr = revData?.address || {};
+            const area = addr.suburb || addr.neighbourhood || addr.town || addr.village || '';
+            const cty = addr.city || addr.state_district || addr.state || '';
+            resolvedLocation = area && cty && area.toLowerCase() !== cty.toLowerCase() ? `${area}, ${cty}` : cty || area || resolvedLocation;
+          }
+        } catch {
+          // keep fallback label
+        }
+      } else if (city) {
+        try {
+          const geoRes = await fetch(`https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(city)}&format=json&limit=1`);
+          if (geoRes.ok) {
+            const geoData = await geoRes.json();
+            if (geoData && geoData.length > 0) {
+              targetLat = parseFloat(geoData[0].lat);
+              targetLng = parseFloat(geoData[0].lon);
+              resolvedLocation = geoData[0].display_name?.split(',').slice(0, 2).join(',').trim() || city;
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      if (targetLat !== undefined && targetLng !== undefined && !isNaN(targetLat) && !isNaN(targetLng)) {
+        const overpassQuery = `[out:json][timeout:10];(node["shop"~"electronics|mobile_phone|computer|repair|hifi|telecommunication"](around:10000,${targetLat},${targetLng});way["shop"~"electronics|mobile_phone|computer|repair|hifi|telecommunication"](around:10000,${targetLat},${targetLng});node["amenity"~"repair|electronics_repair"](around:10000,${targetLat},${targetLng});node["craft"~"electronics_repair|phone_repair|computer_repair"](around:10000,${targetLat},${targetLng}););out center 30;`;
+        const MIRRORS = [
+          'https://overpass-api.de/api/interpreter',
+          'https://overpass.kumi.systems/api/interpreter',
+          'https://overpass.openstreetmap.ru/api/interpreter',
+        ];
+        let opJson: any = null;
+        for (const mirror of MIRRORS) {
+          try {
+            const opRes = await fetch(`${mirror}?data=${encodeURIComponent(overpassQuery)}`);
+            if (opRes.ok) {
+              const text = await opRes.text();
+              if (text.trim().startsWith('{')) {
+                opJson = JSON.parse(text);
+                if (opJson?.elements?.length > 0) break;
+              }
+            }
+          } catch {
+            // try next mirror
+          }
+        }
+        if (opJson) {
+          const elements = opJson?.elements || [];
+          if (elements.length > 0) {
+            const toRad = (deg: number) => (deg * Math.PI) / 180;
+            const calcDist = (la1: number, lo1: number, la2: number, lo2: number) => {
+              const dLat = toRad(la2 - la1);
+              const dLon = toRad(lo2 - lo1);
+              const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(la1)) * Math.cos(toRad(la2)) * Math.sin(dLon / 2) ** 2;
+              return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+            };
+
+            const osmProviders = elements
+              .filter((el: any) => el.tags && (el.tags.name || el.tags['addr:street']))
+              .map((el: any) => {
+                const tags = el.tags || {};
+                const sLat = el.lat ?? el.center?.lat;
+                const sLng = el.lon ?? el.center?.lon;
+                const name = tags.name || 'Local Electronics Repair Shop';
+                const addrParts = [tags['addr:street'], tags['addr:suburb'], tags['addr:city']].filter(Boolean);
+                const address = addrParts.length > 0 ? addrParts.join(', ') : resolvedLocation;
+                const dist = sLat && sLng ? Number(calcDist(targetLat!, targetLng!, sLat, sLng).toFixed(1)) : undefined;
+                return {
+                  providerId: `osm_${el.id}`,
+                  isMockData: false,
+                  name,
+                  city: resolvedLocation,
+                  rating: 0,
+                  categories: [deviceId],
+                  contact: address,
+                  address,
+                  phone: tags.phone || tags['contact:phone'] || undefined,
+                  timing: tags.opening_hours || undefined,
+                  type: 'OpenStreetMap Local Shop',
+                  lat: sLat,
+                  lng: sLng,
+                  distanceKm: dist,
+                  mapsUrl: sLat && sLng
+                    ? `https://www.google.com/maps/search/?api=1&query=${sLat},${sLng}`
+                    : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${name} ${address}`)}`,
+                  source: 'OpenStreetMap',
+                };
+              })
+              .sort((a: any, b: any) => (a.distanceKm ?? 999) - (b.distanceKm ?? 999));
+
+            if (osmProviders.length > 0) {
+              return {
+                success: true,
+                data: {
+                  providers: osmProviders,
+                  resolvedLocation,
+                  coords: { lat: targetLat, lng: targetLng },
+                },
+                providers: osmProviders,
+              };
+            }
+          }
+        }
+      }
+    } catch {
+      // Final fallback below
     }
 
     const filtered = (localProviders as any[]).filter((p) => {

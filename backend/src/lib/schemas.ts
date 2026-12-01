@@ -63,6 +63,14 @@ export const ProviderSchema = z.object({
   timing: z.string().optional(),
   mapsUrl: z.string().optional(),
   verified: z.boolean().optional(),
+  lat: z.number().optional(),
+  lng: z.number().optional(),
+  distanceKm: z.number().optional(),
+  reviewCount: z.number().optional(),
+  placeId: z.string().optional(),
+  openNow: z.string().optional(),
+  website: z.string().optional(),
+  source: z.string().optional(),
 });
 export type Provider = z.infer<typeof ProviderSchema>;
 
