@@ -1,37 +1,11 @@
-import { APIGatewayProxyEventV2, APIGatewayProxyHandlerV2 } from 'aws-lambda';
 import { ZodError } from 'zod';
 import { v4 as uuidv4 } from 'uuid';
-import { getItem, queryItems, putItem, TABLE_NAME } from '../lib/dynamoClient';
-import { StartDiagnosisRequestSchema, DiagnosticQuestion } from '../lib/schemas';
-import {
-  ok,
-  notFound,
-  internalError,
-  validationError,
-  unauthorized,
-} from '../lib/responses';
+import { getDeviceById, getRulesForDevice, saveSession, DiagnosticRuleRecord } from '../lib/db';
+import { resolveRequestUserId } from '../lib/firebaseVerify';
+import { StartDiagnosisRequestSchema } from '../lib/schemas';
+import { HttpRequest, HttpResponse, ok, notFound, internalError, validationError, unauthorized } from '../lib/responses';
 import { checkProblemTextForDanger } from '../lib/dangerousSymptomCheck';
 
-interface DiagnosticRuleRecord {
-  PK: string;
-  SK: string;
-  deviceId: string;
-  ruleId: string;
-  symptomLabel: string;
-  questions: DiagnosticQuestion[];
-  dangerousFlags: string[];
-  possibleIssues: string[];
-}
-
-interface DeviceRecord {
-  PK: string;
-  SK: string;
-  deviceId: string;
-  name: string;
-  commonSymptoms: string[];
-}
-
-/** Keyword-based symptom matching for problem text → ruleId */
 const SYMPTOM_ALIASES: Record<string, string[]> = {
   screen_cracked: ['screen_cracked', 'lines_on_screen', 'touchscreen_frozen', 'screen_issue', 'digitizer_touch_ghosting'],
   lines_on_screen: ['lines_on_screen', 'screen_cracked', 'screen_issue'],
@@ -48,7 +22,6 @@ const SYMPTOM_ALIASES: Record<string, string[]> = {
 function matchSymptomFromText(problemText: string, rules: DiagnosticRuleRecord[]): DiagnosticRuleRecord | null {
   const text = problemText.toLowerCase();
 
-  // Semantic keyword mapping boosts
   const domainKeywords: Record<string, string[]> = {
     screen: ['screen', 'display', 'glass', 'line', 'lines', 'pink', 'green', 'flicker', 'touch', 'crack', 'cracked', 'shatter', 'oled', 'lcd', 'panel', 'ghost'],
     battery: ['battery', 'drain', 'draining', 'heat', 'warm', 'shutoff', 'drops', 'percentage', 'swollen', 'bulge', 'power', 'dying'],
@@ -57,7 +30,7 @@ function matchSymptomFromText(problemText: string, rules: DiagnosticRuleRecord[]
     camera: ['camera', 'lens', 'photo', 'picture', 'blurry', 'focus', 'shutter'],
     audio: ['sound', 'audio', 'speaker', 'mic', 'microphone', 'buzz', 'crackle', 'distort', 'silent', 'volume', 'earphone', 'headphone'],
     network: ['signal', 'cellular', 'sim', 'wifi', 'bluetooth', 'connect', 'disconnect', 'pairing', 'dropout'],
-    motor: ['spin', 'spinning', 'drum', 'agitator', 'shake', 'shaking', 'vibrate', 'vibration', 'leak', 'leaking', 'drain', 'draining', 'pump'],
+    motor: ['spin', 'spinning', 'drum', 'agitator', 'shake', 'shaking', 'vibrate', 'vibration', 'leak', 'leaking', 'pump'],
     cooling: ['cool', 'cooling', 'ice', 'frost', 'freezer', 'warm air', 'refrigerant', 'compressor'],
   };
 
@@ -74,9 +47,8 @@ function matchSymptomFromText(problemText: string, rules: DiagnosticRuleRecord[]
       if (text.includes(word)) score += 2;
     }
 
-    // Check domain boosts
     for (const [, kws] of Object.entries(domainKeywords)) {
-      const ruleMatchesDomain = kws.some(kw => rule.ruleId.includes(kw) || rule.symptomLabel.toLowerCase().includes(kw));
+      const ruleMatchesDomain = kws.some((kw) => rule.ruleId.includes(kw) || rule.symptomLabel.toLowerCase().includes(kw));
       if (ruleMatchesDomain) {
         for (const kw of kws) {
           if (text.includes(kw)) score += 3;
@@ -93,17 +65,18 @@ function matchSymptomFromText(problemText: string, rules: DiagnosticRuleRecord[]
   return bestScore > 0 ? bestRule : null;
 }
 
-export const handler: APIGatewayProxyHandlerV2 = async (event: APIGatewayProxyEventV2) => {
+export const handler = async (event: HttpRequest): Promise<HttpResponse> => {
   try {
-    const userId = (event.requestContext as any).authorizer?.jwt?.claims?.sub;
-    if (!userId || typeof userId !== 'string') {
+    let userId: string;
+    try {
+      userId = await resolveRequestUserId(event.headers || {});
+    } catch {
       return unauthorized();
     }
 
-    // 1. Parse and validate input
     let body: unknown;
     try {
-      body = JSON.parse(event.body || '{}');
+      body = typeof event.body === 'string' ? JSON.parse(event.body || '{}') : event.body || {};
     } catch {
       return validationError('Request body must be valid JSON');
     }
@@ -115,43 +88,29 @@ export const handler: APIGatewayProxyHandlerV2 = async (event: APIGatewayProxyEv
 
     const { deviceId, problemText, symptomId, intakeData } = parseResult.data;
 
-    // 2. Verify device exists
-    const device = await getItem<DeviceRecord>({
-      TableName: TABLE_NAME,
-      Key: { PK: `DEVICE#${deviceId}`, SK: 'METADATA' },
-    });
-
+    const device = await getDeviceById(deviceId);
     if (!device) {
       return notFound(`Device '${deviceId}'`);
     }
 
-    // 3. Early danger check on problem text (before DynamoDB rule lookup)
     const dangerCheck = checkProblemTextForDanger(problemText);
     if (dangerCheck.isDangerous) {
-      console.warn(`[startDiagnosis] Safety interrupt triggered by problem text. Flag: ${dangerCheck.triggeredBy}`);
       const sessionId = uuidv4();
       const now = new Date().toISOString();
-      const ttl = Math.floor(Date.now() / 1000) + 30 * 86400;
 
-      // Still persist the session so history works
-      await putItem({
-        TableName: TABLE_NAME,
-        Item: {
-          PK: `USER#${userId}`,
-          SK: `SESSION#${sessionId}`,
-          sessionId,
-          deviceId,
-          problemText,
-          intakeData,
-          answers: {},
-          status: 'FAILED',
-          result: {
-            safetyWarning: true,
-            safetyMessage: dangerCheck.safetyMessage,
-          },
-          createdAt: now,
-          ttl,
+      await saveSession({
+        sessionId,
+        userId,
+        deviceId,
+        problemText,
+        intakeData,
+        answers: {},
+        status: 'FAILED',
+        result: {
+          safetyWarning: true,
+          safetyMessage: dangerCheck.safetyMessage,
         },
+        createdAt: now,
       });
 
       return ok({
@@ -162,28 +121,14 @@ export const handler: APIGatewayProxyHandlerV2 = async (event: APIGatewayProxyEv
       });
     }
 
-    // 4. Load all diagnostic rules for this device
-    const rules = await queryItems<DiagnosticRuleRecord>({
-      TableName: TABLE_NAME,
-      KeyConditionExpression: 'PK = :pk AND begins_with(SK, :skPrefix)',
-      ExpressionAttributeValues: {
-        ':pk': `DEVICE#${deviceId}`,
-        ':skPrefix': 'RULE#',
-      },
-    });
-
+    const rules = await getRulesForDevice(deviceId);
     if (rules.length === 0) {
       return notFound(`Diagnostic rules for device '${deviceId}'`);
     }
 
-    // 5. Match symptom → rule
     let matchedRule: DiagnosticRuleRecord | null = null;
-
     if (symptomId) {
-      // Direct lookup — frontend passes the specific symptomId the user tapped
       matchedRule = rules.find((r) => r.ruleId === symptomId) || null;
-
-      // Try aliases if not directly found
       if (!matchedRule) {
         for (const [canonicalRule, aliases] of Object.entries(SYMPTOM_ALIASES)) {
           if (aliases.includes(symptomId)) {
@@ -195,46 +140,29 @@ export const handler: APIGatewayProxyHandlerV2 = async (event: APIGatewayProxyEv
     }
 
     if (!matchedRule) {
-      // Keyword match fallback from free-text description
       matchedRule = matchSymptomFromText(problemText, rules);
     }
-
     if (!matchedRule) {
-      // Fallback: use first rule for the device (avoids dead-end for hackathon demo)
       matchedRule = rules[0];
     }
 
-    // 6. Create DiagnosisSession (status = IN_PROGRESS)
     const sessionId = uuidv4();
     const now = new Date().toISOString();
-    const ttl = Math.floor(Date.now() / 1000) + 30 * 86400; // 30-day TTL
 
-    // Remove undefined values to avoid DynamoDB errors
-    const sessionItem: any = {
-      PK: `USER#${userId}`,
-      SK: `SESSION#${sessionId}`,
+    await saveSession({
       sessionId,
+      userId,
       deviceId,
       problemText,
       ruleId: matchedRule.ruleId,
+      intakeData,
       answers: {},
       status: 'IN_PROGRESS',
       totalQuestionsAsked: matchedRule.questions.length,
       usedFallbackQuestions: false,
       generatedQuestions: [],
       createdAt: now,
-      ttl,
-    };
-    if (intakeData) sessionItem.intakeData = intakeData;
-
-    await putItem({
-      TableName: TABLE_NAME,
-      Item: sessionItem,
     });
-
-    console.info(
-      `[startDiagnosis] Created session ${sessionId} for device=${deviceId}, ruleId=${matchedRule.ruleId}`,
-    );
 
     return ok({
       sessionId,

@@ -1,5 +1,4 @@
-import { APIGatewayProxyEventV2, APIGatewayProxyHandlerV2 } from 'aws-lambda';
-import { ok, err, validationError, internalError } from '../lib/responses';
+import { HttpRequest, HttpResponse, ok, err, validationError, internalError } from '../lib/responses';
 
 const GROQ_API_KEY = process.env.GROQ_API_KEY || '';
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || '';
@@ -146,11 +145,11 @@ async function callServerGeminiVision(
   throw lastError || new Error('All Gemini Vision models failed');
 }
 
-export const handler: APIGatewayProxyHandlerV2 = async (event: APIGatewayProxyEventV2) => {
+export const handler = async (event: HttpRequest): Promise<HttpResponse> => {
   try {
     let body: any = {};
     try {
-      body = JSON.parse(event.body || '{}');
+      body = typeof event.body === 'string' ? JSON.parse(event.body || '{}') : event.body || {};
     } catch {
       return validationError('Request body must be valid JSON');
     }

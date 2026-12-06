@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Menu, X, ArrowRight, LayoutDashboard, LogOut } from 'lucide-react';
-import { getCurrentUser, signOut } from 'aws-amplify/auth';
+import { getCurrentFirebaseUser, signOutFirebase } from '../lib/firebaseAuth';
 import RenewixLogo from './RenewixLogo';
 
 interface RenewixNavbarProps {
@@ -21,7 +21,7 @@ export const RenewixNavbar: React.FC<RenewixNavbarProps> = ({ transparentAtTop =
   useEffect(() => {
     const checkUser = async () => {
       try {
-        const u = await getCurrentUser();
+        const u = await getCurrentFirebaseUser();
         setUser(u);
       } catch {
         setUser(null);
@@ -63,7 +63,7 @@ export const RenewixNavbar: React.FC<RenewixNavbarProps> = ({ transparentAtTop =
 
   const handleSignOut = async () => {
     try {
-      await signOut();
+      await signOutFirebase();
       setUser(null);
       navigate('/');
     } catch (e) {

@@ -1,21 +1,27 @@
 import { useEffect, useState } from 'react';
-import { getCurrentUser } from 'aws-amplify/auth';
 import { Loader2 } from 'lucide-react';
+import { getCurrentFirebaseUser } from '../lib/firebaseAuth';
 
 export default function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
 
   useEffect(() => {
-    // If guest session or standalone mode is active, allow immediately
+    // Allow guest session or signed-in Firebase user seamlessly
     if (localStorage.getItem('renewix_guest_user') === 'true') {
       setIsAuthenticated(true);
       return;
     }
 
-    getCurrentUser()
-      .then(() => setIsAuthenticated(true))
+    getCurrentFirebaseUser()
+      .then((u) => {
+        if (u) {
+          setIsAuthenticated(true);
+        } else {
+          localStorage.setItem('renewix_guest_user', 'true');
+          setIsAuthenticated(true);
+        }
+      })
       .catch(() => {
-        // Standalone / Firebase Hosting resilience: automatically grant guest session
         localStorage.setItem('renewix_guest_user', 'true');
         setIsAuthenticated(true);
       });

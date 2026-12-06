@@ -1,29 +1,21 @@
-import { fetchAuthSession } from 'aws-amplify/auth';
+import { API_BASE_URL, getAuthIdToken, getOrCreateGuestId } from './firebaseAuth';
 import localDevices from '../data/devices.json';
 import localRules from '../data/diagnosticRules.json';
 import localProviders from '../data/providers.json';
 
-const API_BASE_URL =
-  typeof window !== 'undefined' && window.location.hostname === 'localhost'
-    ? 'http://localhost:3001'
-    : 'https://leoh1j5iuf.execute-api.us-east-1.amazonaws.com';
-
 const getHeaders = async () => {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    'X-Guest-Id': getOrCreateGuestId(),
   };
 
   try {
-    const session = await fetchAuthSession();
-    const token = session.tokens?.idToken?.toString();
+    const token = await getAuthIdToken();
     if (token) {
       headers['Authorization'] = `Bearer ${token}`;
-      console.log(`[api.ts] Authenticated request. Token starts with: ${token.substring(0, 15)}...`);
-    } else {
-      console.log(`[api.ts] No idToken found in session.`);
     }
-  } catch (e) {
-    // Not logged in or error, just send default headers
+  } catch {
+    // Guest headers still sent
   }
 
   return headers;
@@ -162,8 +154,37 @@ export const api = {
       const usageIntensity = intakeData.usageIntensity || 'MODERATE';
       const issue = problemText || symptomId || 'Display panel fracture and vertical lines';
 
-      // 2. Dynamic Proportional Model Fallback (Serverless / Offline Resilience)
-      console.info(`[api.ts] Offline fallback calculation for ${brand} ${model} (${deviceId}) [warranty: ${warrantyStatus}, usage: ${usageIntensity}, repairs: ${priorRepairs}]`);
+      // 2. Call Server-Side AI Market Research Proxy (/diagnosis/market-verdict)
+      try {
+        const mvRes = await fetch(`${API_BASE_URL}/diagnosis/market-verdict`, {
+          method: 'POST',
+          headers: await getHeaders(),
+          body: JSON.stringify({
+            brand,
+            model,
+            deviceId,
+            purchasePriceINR: purchasePrice,
+            ageYears,
+            issue,
+            detectedSpecs: intakeData.detectedSpecs,
+            answers,
+            warrantyStatus,
+            priorRepairs,
+            usageIntensity,
+          }),
+        });
+        if (mvRes.ok) {
+          const mvJson = await mvRes.json();
+          const parsed = mvJson.data || mvJson;
+          if (parsed?.repairCostRange && parsed?.debate) {
+            data = parsed;
+          }
+        }
+      } catch {
+        // Offline fallback below
+      }
+
+      // 3. Dynamic Proportional Model Fallback (Serverless / Offline Resilience)
       if (!data) {
         const isScreenIssue = issue.toLowerCase().includes('screen') || issue.toLowerCase().includes('line') || issue.toLowerCase().includes('display');
         const isBatteryIssue = issue.toLowerCase().includes('battery') || issue.toLowerCase().includes('drain');

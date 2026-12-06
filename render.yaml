@@ -1,0 +1,32 @@
+# Render Blueprint — 100% Free Open-Source Hosting for Express Backend + PostgreSQL
+services:
+  - type: web
+    name: renewix-api
+    env: node
+    plan: free
+    buildCommand: npm install && npm run build --workspace=backend
+    startCommand: npm run start --workspace=backend
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: 3001
+      - key: DATABASE_URL
+        fromDatabase:
+          name: renewix-postgres
+          property: connectionString
+      - key: FIREBASE_PROJECT_ID
+        value: renewix-8a159
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: SERPAPI_KEY
+        sync: false
+      - key: GOOGLE_PLACE_API
+        sync: false
+
+databases:
+  - name: renewix-postgres
+    plan: free
+    databaseName: renewix
+    user: renewix_user

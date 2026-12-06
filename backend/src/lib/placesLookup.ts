@@ -1,14 +1,11 @@
-import { getItem, putItem, TABLE_NAME } from './dynamoClient';
+import { getCache, setCache } from './db';
 
 interface PlacesCache {
-  PK: string;
-  SK: string;
   city: string;
   deviceId: string;
   providers: any[];
   resolvedLocation?: string;
   coords?: { lat: number; lng: number };
-  ttl: number;
 }
 
 export interface PlacesLookupResult {
@@ -467,11 +464,8 @@ export async function getPlacesProviders(
     : `TEXT#${cleanCitySlug}_DEV#${deviceId.toLowerCase()}${brand ? `_BR#${brand.toLowerCase()}` : ''}`;
 
   try {
-    const cached = await getItem<PlacesCache>({
-      TableName: TABLE_NAME,
-      Key: { PK: 'CACHE#PLACES_V3', SK: cacheGridKey },
-    });
-    if (cached && cached.ttl * 1000 > Date.now() && Array.isArray(cached.providers) && cached.providers.length > 0) {
+    const cached = await getCache<PlacesCache>(`PLACES_V3#${cacheGridKey}`);
+    if (cached && Array.isArray(cached.providers) && cached.providers.length > 0) {
       console.info(`[placesLookup] Cache hit (${cacheGridKey}): ${cached.providers.length} providers`);
       const updated = targetLat !== undefined && targetLng !== undefined
         ? cached.providers.map((p) => {
@@ -558,20 +552,17 @@ export async function getPlacesProviders(
     console.info(`[placesLookup] Live merged total: ${sorted.length} shops near ${resolvedLocation}`);
 
     try {
-      const ttl = Math.floor(Date.now() / 1000) + 2 * 60 * 60; // 2 hours
-      await putItem({
-        TableName: TABLE_NAME,
-        Item: {
-          PK: 'CACHE#PLACES_V3',
-          SK: cacheGridKey,
+      await setCache(
+        `PLACES_V3#${cacheGridKey}`,
+        {
           city: resolvedLocation,
           deviceId,
           providers: sorted,
           resolvedLocation,
           coords: targetLat && targetLng ? { lat: targetLat, lng: targetLng } : undefined,
-          ttl,
         },
-      });
+        2 * 60 * 60
+      );
     } catch {
       // Cache write failure is non-fatal
     }

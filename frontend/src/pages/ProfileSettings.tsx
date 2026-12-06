@@ -9,7 +9,7 @@ import {
   Save,
   Check,
 } from 'lucide-react';
-import { getCurrentUser, signOut } from 'aws-amplify/auth';
+import { getCurrentFirebaseUser, signOutFirebase } from '../lib/firebaseAuth';
 
 export default function ProfileSettings() {
   const navigate = useNavigate();
@@ -25,9 +25,10 @@ export default function ProfileSettings() {
   const [notifySafetyAlerts, setNotifySafetyAlerts] = useState(true);
 
   useEffect(() => {
-    getCurrentUser()
+    getCurrentFirebaseUser()
       .then((u) => {
-        setUserEmail(u.username || 'member@renewix.tech');
+        setUserEmail(u?.email || u?.displayName || 'member@renewix.tech');
+        if (u?.displayName) setFullName(u.displayName);
       })
       .catch(() => {
         setUserEmail('member@renewix.tech');
@@ -42,7 +43,7 @@ export default function ProfileSettings() {
 
   const handleSignOut = async () => {
     try {
-      await signOut();
+      await signOutFirebase();
       navigate('/');
     } catch (e) {
       console.error(e);

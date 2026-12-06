@@ -1,19 +1,9 @@
-import { APIGatewayProxyEventV2, APIGatewayProxyHandlerV2 } from 'aws-lambda';
 import { ZodError } from 'zod';
-import { getItem, TABLE_NAME } from '../lib/dynamoClient';
+import { getDeviceById } from '../lib/db';
 import { DeviceSchema, Device } from '../lib/schemas';
-import { ok, notFound, internalError, validationError } from '../lib/responses';
+import { HttpRequest, HttpResponse, ok, notFound, internalError, validationError } from '../lib/responses';
 
-interface DeviceDynamoRecord {
-  PK: string;
-  SK: string;
-  deviceId: string;
-  name: string;
-  icon: string;
-  commonSymptoms: string[];
-}
-
-export const handler: APIGatewayProxyHandlerV2 = async (event: APIGatewayProxyEventV2) => {
+export const handler = async (event: HttpRequest): Promise<HttpResponse> => {
   try {
     const deviceId = event.pathParameters?.deviceId;
 
@@ -21,13 +11,7 @@ export const handler: APIGatewayProxyHandlerV2 = async (event: APIGatewayProxyEv
       return validationError('deviceId path parameter is required');
     }
 
-    const record = await getItem<DeviceDynamoRecord>({
-      TableName: TABLE_NAME,
-      Key: {
-        PK: `DEVICE#${deviceId}`,
-        SK: 'METADATA',
-      },
-    });
+    const record = await getDeviceById(deviceId);
 
     if (!record) {
       return notFound(`Device '${deviceId}'`);
@@ -43,7 +27,7 @@ export const handler: APIGatewayProxyHandlerV2 = async (event: APIGatewayProxyEv
     return ok({ device });
   } catch (error) {
     if (error instanceof ZodError) {
-      console.error('[getDevice] Validation error on DynamoDB data:', error.errors);
+      console.error('[getDevice] Validation error:', error.errors);
       return validationError('Device data validation failed');
     }
     console.error('[getDevice] Unexpected error:', error);

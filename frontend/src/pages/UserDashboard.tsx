@@ -12,17 +12,22 @@ import {
   Smartphone,
   ChevronRight,
 } from 'lucide-react';
-import { getCurrentUser } from 'aws-amplify/auth';
+import { getCurrentFirebaseUser } from '../lib/firebaseAuth';
 
 export default function UserDashboard() {
   const [user, setUser] = useState<any>(null);
   const [recentDiagnoses, setRecentDiagnoses] = useState<any[]>([]);
 
   useEffect(() => {
-    getCurrentUser()
-      .then((u) => setUser(u))
+    getCurrentFirebaseUser()
+      .then((u) =>
+        setUser(
+          u
+            ? { username: u.displayName || u.email || 'Renewix Member' }
+            : { username: 'Verified Member' }
+        )
+      )
       .catch(() => {
-        // demo / fallback user
         setUser({ username: 'Verified Member' });
       });
 

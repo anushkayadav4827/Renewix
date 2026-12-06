@@ -1,4 +1,4 @@
-import { getItem, putItem, TABLE_NAME } from './dynamoClient';
+import { getCache, setCache } from './db';
 export interface PriceLookupResult {
   minINR: number;
   maxINR: number;
@@ -85,15 +85,10 @@ export async function getLivePrice(brand: string, model: string, purchasePriceIN
   const cacheKey = `${brand}_${model}`.toUpperCase().replace(/\s+/g, '_');
   
   try {
-    // 1. Check Cache
-    const cachedRecord = await getItem<any>({
-      TableName: TABLE_NAME,
-      Key: { PK: `PRICECACHE#${cacheKey}`, SK: 'METADATA' },
-    });
+    // 1. Check PostgreSQL / Memory Cache
+    const cachedRecord = await getCache<{ minINR: number; maxINR: number }>(`PRICECACHE#${cacheKey}`);
 
-    // We rely on DynamoDB TTL to remove expired items, but we can also double check
-    // Wait, if purchasePrice check fails for a cached low price, we shouldn't use it!
-    if (cachedRecord && cachedRecord.ttl > Math.floor(Date.now() / 1000) && cachedRecord.minINR >= Math.max(3000, purchasePriceINR * 0.3)) {
+    if (cachedRecord && cachedRecord.minINR >= Math.max(3000, purchasePriceINR * 0.3)) {
       console.info(`[pricingLookup] Cache HIT for ${brand} ${model}`);
       return {
         minINR: cachedRecord.minINR,
@@ -112,19 +107,7 @@ export async function getLivePrice(brand: string, model: string, purchasePriceIN
     }
 
     // 3. Cache the successful result with a 7-day TTL
-    const ttl = Math.floor(Date.now() / 1000) + 7 * 86400; // 7 days in seconds
-    
-    await putItem({
-      TableName: TABLE_NAME,
-      Item: {
-        PK: `PRICECACHE#${cacheKey}`,
-        SK: 'METADATA',
-        minINR: liveData.minINR,
-        maxINR: liveData.maxINR,
-        ttl,
-        updatedAt: new Date().toISOString(),
-      }
-    });
+    await setCache(`PRICECACHE#${cacheKey}`, { minINR: liveData.minINR, maxINR: liveData.maxINR }, 7 * 86400);
 
     return {
       ...liveData,

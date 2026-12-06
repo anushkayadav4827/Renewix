@@ -1,28 +1,20 @@
-import { APIGatewayProxyEventV2, APIGatewayProxyHandlerV2 } from 'aws-lambda';
-import { queryItems, TABLE_NAME } from '../lib/dynamoClient';
+import { getHistoryRecords } from '../lib/db';
+import { resolveRequestUserId } from '../lib/firebaseVerify';
 import { RepairHistoryItemSchema } from '../lib/schemas';
-import { ok, internalError, unauthorized } from '../lib/responses';
+import { HttpRequest, HttpResponse, ok, internalError, unauthorized } from '../lib/responses';
 
-export const handler: APIGatewayProxyHandlerV2 = async (event: APIGatewayProxyEventV2) => {
+export const handler = async (event: HttpRequest): Promise<HttpResponse> => {
   try {
-    const userId = (event.requestContext as any).authorizer?.jwt?.claims?.sub;
-    if (!userId || typeof userId !== 'string') {
+    let userId: string;
+    try {
+      userId = await resolveRequestUserId(event.headers || {});
+    } catch {
       return unauthorized();
     }
 
-    const records = await queryItems<any>({
-      TableName: TABLE_NAME,
-      KeyConditionExpression: 'PK = :pk AND begins_with(SK, :skPrefix)',
-      ExpressionAttributeValues: {
-        ':pk': `USER#${userId}`,
-        ':skPrefix': 'HISTORY#',
-      },
-      ScanIndexForward: false, // Return newest first
-    });
-
-    const history = records.map((record) => {
-      // Validate schema and strip internal DB keys
-      return RepairHistoryItemSchema.parse({
+    const records = await getHistoryRecords(userId);
+    const history = records.map((record) =>
+      RepairHistoryItemSchema.parse({
         sessionId: record.sessionId,
         deviceId: record.deviceId,
         issueId: record.issueId,
@@ -30,8 +22,8 @@ export const handler: APIGatewayProxyHandlerV2 = async (event: APIGatewayProxyEv
         score: record.score,
         decision: record.decision,
         savedAt: record.savedAt,
-      });
-    });
+      })
+    );
 
     return ok({ history });
   } catch (error) {

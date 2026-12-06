@@ -167,10 +167,7 @@ export async function extractVideoFrame(
   });
 }
 
-const API_BASE_URL =
-  typeof window !== 'undefined' && window.location.hostname === 'localhost'
-    ? 'http://localhost:3001'
-    : 'https://leoh1j5iuf.execute-api.us-east-1.amazonaws.com';
+import { API_BASE_URL } from './firebaseAuth';
 
 /**
  * Intelligent hardware specifications profile generator.
