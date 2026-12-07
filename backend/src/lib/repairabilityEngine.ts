@@ -5,8 +5,8 @@
  * Formula and weights are defined exactly as in Design.md §15.
  *
  * RULES (Rules.md):
- *  - This engine is NEVER called by Bedrock and NEVER runs in the browser.
- *  - All inputs come from RepairData DynamoDB records — never from AI output.
+ *  - This engine is NEVER called by an LLM directly for final scoring.
+ *  - All inputs come from PostgreSQL repair_data records — never from AI output.
  *  - If RepairData is missing, returns { success: false } — never a fabricated score.
  */
 

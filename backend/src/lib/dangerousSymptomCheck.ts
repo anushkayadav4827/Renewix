@@ -1,9 +1,9 @@
 /**
  * dangerousSymptomCheck.ts
  *
- * Runs BEFORE any Bedrock call. Pure deterministic logic.
- * Per Rules.md §Architecture Rules:
- *   "Dangerous-symptom detection runs BEFORE any Bedrock call,
+ * Runs BEFORE any AI/LLM call. Pure deterministic logic.
+ * Per Rules.md:
+ *   "Dangerous-symptom detection runs BEFORE any AI/LLM call,
  *    as pure deterministic logic against DiagnosticRules.dangerousFlags."
  *
  * Two checks:
@@ -81,7 +81,7 @@ export function checkProblemTextForDanger(problemText: string): DangerCheckResul
 
 /**
  * Check structured yes/no answers against a rule's dangerous flags.
- * Called in analyzeDiagnosis BEFORE any Bedrock invocation.
+ * Called in analyzeDiagnosis BEFORE any AI/LLM invocation.
  *
  * @param answers   - Record<answerId, boolean> from the user's diagnostic session
  * @param dangerousFlags - Array of flag IDs from the matched DiagnosticRule

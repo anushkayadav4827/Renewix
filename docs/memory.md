@@ -1,57 +1,32 @@
 # memory.md — Renewix
 
-(This document is about application **state/context management**, not AWS MemoryDB — no such service is used in this project.)
+(Application state, persistence, AI data boundaries, and privacy model.)
 
-## 1. Frontend State
+## 1. Frontend & Auth State
 
-- `DiagnosisSessionContext` (React Context): holds the active `sessionId`, selected device, problem text, in-progress answers, and the latest result payload for the current session only. Cleared when a new diagnosis starts.
-- `localStorage`: only the anonymous `sessionId` (UUID) persists across visits, so returning users can view their own repair history without login.
-- No AWS credentials, API keys, or Bedrock prompts are ever stored client-side.
+- Diagnostic flow state holds the active `sessionId`, selected device, symptom intake data, user answers, and verdict payload.
+- **Guest Mode:** A scoped UUID (`X-Guest-Id`) persists in `localStorage` so users can run full diagnostics and view history without logging in.
+- **Authenticated Mode (Firebase Auth):** Users signing up or logging in via Email/Password, Phone SMS OTP, or Google receive a Firebase ID token sent in `Authorization: Bearer <token>`.
+- **Zero Client Secrets:** No `VITE_*` API keys, database URLs, or third-party AI credentials are ever stored or bundled client-side. Firebase public web config is fetched from `/__/firebase/init.json` on Hosting or `/auth/config` locally.
 
-## 2. Diagnostic Session State
+## 2. Database Persistence (PostgreSQL)
 
-- Created server-side by `startDiagnosis` (`DiagnosisSession` item, status `IN_PROGRESS`).
-- Updated by `analyzeDiagnosis` to status `COMPLETE` with the final result attached.
-- TTL of 30 days — sessions are working/ephemeral state, not a permanent record. Permanent records live only in `RepairHistory`, and only if the user explicitly chooses to save.
+Stored via `pg` in PostgreSQL (`backend/src/db/schema.sql`) with in-memory fallback for zero-config local dev:
+- `diagnosis_sessions`: stores active/completed diagnostic sessions (`IN_PROGRESS` → `COMPLETE`) keyed by `session_id` and `user_id` (`uid` or guest ID).
+- `repair_history`: saves completed outcomes per `user_id` (`UNIQUE (user_id, session_id)`).
+- `user_profiles`: stores `user_id`, `email`, `full_name`, and `phone_number` (auto-fetched for SMS/WhatsApp price-drop alerts and repair slot bookings).
+- `devices`, `diagnostic_rules`, `repair_data`, `providers`: catalog, rules, benchmarks, and service centers.
+- `cache_entries`: short-lived external API lookup cache (`expires_at`).
 
-## 3. Backend State
+## 3. AI Data Boundaries
 
-Backend Lambdas are stateless between invocations; all state lives in DynamoDB. No Lambda holds diagnosis data in memory across requests.
+Backend AI endpoints (`/diagnosis/analyze`, `/diagnosis/market-verdict`, `/vision/*`) receive only what is strictly needed for inspection or reasoning:
+- Selected device category, problem description, structured answers, or the uploaded inspection image.
+- **Never sent to AI models:** Passwords, Firebase tokens, phone numbers, user PII, or database connection details.
+- Deterministic pricing and repairability scores are always computed in backend TypeScript engines (`repairabilityEngine.ts`, `repairVsReplaceEngine.ts`) from `repair_data`, never hallucinated by LLMs.
 
-## 4. DynamoDB Persistence
+## 4. Privacy & Access Control
 
-- `DiagnosisSessions`: ephemeral (TTL), one per diagnostic attempt.
-- `RepairHistory`: permanent (until user deletes), one item per explicitly-saved result, scoped by anonymous `sessionId`.
-- `Devices`, `DiagnosticRules`, `RepairData`, `Providers`: static/reference data, seeded once, rarely updated.
-
-## 5. What Information Should Be Sent to Bedrock
-
-Only, per call:
-
-```json
-{
-  "device": "laptop",
-  "problemText": "Laptop not charging",
-  "answers": { "charging_led": false, "works_on_battery": true }
-}
-```
-
-That's it — device category, the user's own problem description (capped at 300 chars), and the structured yes/no answers for that session.
-
-## 6. What Should NOT Be Sent to Bedrock
-
-- No conversation history across sessions.
-- No `sessionId`, no `localStorage` identifiers, no IP address, no device/browser fingerprint.
-- No pricing data, no provider data, no full `DiagnosticRules`/`RepairData` table contents (the model does not need them — pricing and scoring happen after the AI call, in deterministic code).
-- No uploaded photos (P2 image upload is stored in S3 only; visual analysis is out of MVP scope and not sent to Bedrock).
-
-## 7. Session Handling
-
-Each diagnosis is a self-contained request/response cycle: `startDiagnosis` → user answers → `analyzeDiagnosis` (single Bedrock call) → result persisted. No multi-turn conversation state is maintained with Bedrock — every call is a fresh, minimal-context request, which keeps both cost and prompt-injection surface area low.
-
-## 8. Privacy Considerations
-
-- No account/login required for MVP — no email, name, or PII is collected.
-- The anonymous `sessionId` is a random UUID with no personally identifying meaning; it cannot be linked to a real identity without the user separately providing one (which the MVP never asks for).
-- Repair history and diagnosis sessions are only ever readable via that same `sessionId`, never listable across users.
-- If Cognito is added later (P2), user PII (email) would be handled by Cognito directly, not stored in `RenewixTable`, and diagnosis data would be re-keyed to the Cognito `sub` instead of the anonymous session ID.
+- **Login Optional:** No mandatory sign-in blocks accessing diagnostics or nearby repair shops.
+- **Strict Login Check:** Clicking Google Sign-In or Phone OTP on the Login tab rejects brand-new accounts (`isNewUser`) and prompts users to Sign Up first.
+- **Session Isolation:** Each user/guest can read only sessions and history matching their verified `user_id` or `X-Guest-Id`.

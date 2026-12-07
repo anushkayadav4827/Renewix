@@ -322,7 +322,7 @@ export default function DiagnosticInterview() {
   const deviceBrand = intakeData.brand || 'Your Device';
   const deviceModel = intakeData.model || '';
 
-  // Base questions from sessionStore (usually 3 questions from DynamoDB rule)
+  // Base questions from sessionStore (loaded from PostgreSQL/seed rule)
   const baseQuestions: QuestionItem[] = useMemo(() => {
     let raw = sessionStore.getQuestions();
     if (!raw || raw.length === 0) {

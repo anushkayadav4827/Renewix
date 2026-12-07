@@ -1,174 +1,88 @@
-# schema.md — Renewix
+# schema.md — Renewix (PostgreSQL)
 
-Single DynamoDB table: **`RenewixTable`**, billing mode **On-Demand** (no capacity planning needed for a hackathon's unpredictable traffic).
+Renewix uses an open-source **PostgreSQL** relational database defined in [`backend/src/db/schema.sql`](file:///c:/Users/Asus/Desktop/BACK2LIFE/backend/src/db/schema.sql), accessed through `pg` connection pooling in [`backend/src/lib/db.ts`](file:///c:/Users/Asus/Desktop/BACK2LIFE/backend/src/lib/db.ts). When `DATABASE_URL` is omitted locally, `db.ts` provides a seamless in-memory fallback.
 
-## 1. Key Design
+---
 
-| Entity           | PK                      | SK                       | Notes                                   |
-| ---------------- | ----------------------- | ------------------------ | --------------------------------------- |
-| Device           | `DEVICE#<deviceId>`     | `METADATA`               | e.g. `DEVICE#laptop`                    |
-| DiagnosticRule   | `DEVICE#<deviceId>`     | `RULE#<ruleId>`          | Questions + symptom→issue mapping       |
-| RepairData       | `DEVICE#<deviceId>`     | `REPAIRDATA#<issueId>`   | Pricing, complexity, parts availability |
-| Provider         | `PROVIDER#<providerId>` | `METADATA`               | Mock repair shop                        |
-| DiagnosisSession | `SESSION#<sessionId>`   | `METADATA`               | Ephemeral, TTL-expired after 30 days    |
-| RepairHistory    | `USER#<sessionId>`      | `HISTORY#<isoTimestamp>` | One item per saved diagnosis            |
+## 1. Tables Overview
 
-## 2. Global Secondary Indexes
+| Table | Primary Key | Purpose |
+|---|---|---|
+| `devices` | `device_id` | Supported device categories & common symptom codes |
+| `diagnostic_rules` | `(device_id, rule_id)` | Structured diagnostic questionnaires, safety flags & candidate issues |
+| `repair_data` | `(device_id, issue_id)` | Parts availability, complexity, cost benchmarks & remaining usability |
+| `providers` | `provider_id` | Local repair service providers & contact metadata |
+| `diagnosis_sessions` | `session_id` | Active and completed user/guest diagnostic sessions |
+| `repair_history` | `id` (`UNIQUE (user_id, session_id)`) | Saved diagnostic outcomes and verdicts |
+| `cache_entries` | `cache_key` | TTL-indexed JSON response cache for external API lookups |
+| `user_profiles` | `user_id` | Authenticated user metadata & notification `phone_number` |
 
-**GSI1 — Providers by category/city**
+---
 
-- GSI1PK = `PROVIDERCAT#<deviceCategory>`
-- GSI1SK = `CITY#<city>`
-- Used by `listProviders?device=laptop&city=Bengaluru`
+## 2. Indexes & Constraints
 
-**GSI2 — RepairData by issue (cross-device lookup, optional)**
+- **`diagnostic_rules.device_id`** references `devices(device_id) ON DELETE CASCADE`.
+- **`idx_providers_city`** on `providers (LOWER(city))` for case-insensitive city lookup.
+- **`idx_sessions_user`** on `diagnosis_sessions (user_id, created_at DESC)` for fast user/guest history lookup.
+- **`idx_history_user`** on `repair_history (user_id, saved_at DESC)` with `UNIQUE (user_id, session_id)` to prevent duplicate saves.
+- **`idx_cache_expiry`** on `cache_entries (expires_at)` for cache invalidation.
 
-- GSI2PK = `ISSUE#<issueId>`
-- GSI2SK = `DEVICE#<deviceId>`
-- Used only if the same issue code needs to be looked up without knowing the device (not required for MVP, included for future-proofing).
+---
 
-## 3. Access Patterns
+## 3. Core Column Reference
 
-| #   | Access pattern                       | Query                                                                                                                            |
-| --- | ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
-| 1   | List all devices                     | `Query PK begins_with DEVICE# AND SK = METADATA` (or a small static `GET /devices` Lambda-side cache since only 3 devices exist) |
-| 2   | Get one device                       | `GetItem PK=DEVICE#<id>, SK=METADATA`                                                                                            |
-| 3   | Get diagnostic rules for a device    | `Query PK=DEVICE#<id>, SK begins_with RULE#`                                                                                     |
-| 4   | Get repair data for an issue         | `GetItem PK=DEVICE#<id>, SK=REPAIRDATA#<issueId>`                                                                                |
-| 5   | Create/read a diagnosis session      | `PutItem` / `GetItem PK=SESSION#<id>, SK=METADATA`                                                                               |
-| 6   | List providers for a device category | `Query GSI1PK=PROVIDERCAT#<cat>`                                                                                                 |
-| 7   | Save repair history item             | `PutItem PK=USER#<sessionId>, SK=HISTORY#<ts>`                                                                                   |
-| 8   | List repair history for a user       | `Query PK=USER#<sessionId>, SK begins_with HISTORY#`                                                                             |
+### `devices`
+- `device_id TEXT PRIMARY KEY` (e.g., `laptop`, `smartphone`, `headphones`)
+- `name TEXT NOT NULL`
+- `icon TEXT NOT NULL DEFAULT 'smartphone'`
+- `common_symptoms JSONB NOT NULL DEFAULT '[]'`
 
-## 4. Example Records
+### `diagnostic_rules`
+- `rule_id TEXT NOT NULL`, `device_id TEXT NOT NULL`
+- `symptom_label TEXT NOT NULL`
+- `questions JSONB NOT NULL DEFAULT '[]'`
+- `dangerous_flags JSONB NOT NULL DEFAULT '[]'`
+- `possible_issues JSONB NOT NULL DEFAULT '[]'`
 
-### Device
+### `repair_data`
+- `device_id TEXT NOT NULL`, `issue_id TEXT NOT NULL`, `issue_label TEXT NOT NULL`
+- `is_demo_data BOOLEAN NOT NULL DEFAULT FALSE`
+- `parts_availability TEXT NOT NULL`, `repair_complexity TEXT NOT NULL`
+- `repair_cost_min_inr INTEGER`, `repair_cost_max_inr INTEGER`
+- `replacement_cost_min_inr INTEGER`, `replacement_cost_max_inr INTEGER`
+- `expected_repair_time_days INTEGER DEFAULT 2`
+- `expected_remaining_usability_years NUMERIC(4,2) DEFAULT 2.5`
 
-```json
-{
-  "PK": "DEVICE#laptop",
-  "SK": "METADATA",
-  "deviceId": "laptop",
-  "name": "Laptop",
-  "icon": "laptop",
-  "commonSymptoms": [
-    "not_charging",
-    "wont_turn_on",
-    "overheating",
-    "screen_issue",
-    "keyboard_issue"
-  ]
-}
+### `providers`
+- `provider_id TEXT PRIMARY KEY`, `name TEXT NOT NULL`, `city TEXT NOT NULL`
+- `rating NUMERIC(3,2) DEFAULT 4.5`, `categories JSONB DEFAULT '[]'`
+- `contact TEXT NOT NULL`, `phone TEXT`, `address TEXT`, `type TEXT`, `timing TEXT`, `maps_url TEXT`
+- `verified BOOLEAN NOT NULL DEFAULT TRUE`
+
+### `diagnosis_sessions`
+- `session_id TEXT PRIMARY KEY`, `user_id TEXT NOT NULL`, `device_id TEXT NOT NULL`, `rule_id TEXT`
+- `problem_text TEXT NOT NULL`, `intake_data JSONB`, `answers JSONB DEFAULT '{}'`
+- `generated_questions JSONB DEFAULT '[]'`, `total_questions_asked INTEGER DEFAULT 0`
+- `used_fallback_questions BOOLEAN DEFAULT FALSE`
+- `status TEXT NOT NULL DEFAULT 'IN_PROGRESS'`, `result JSONB`
+- `created_at TIMESTAMPTZ`, `updated_at TIMESTAMPTZ`
+
+### `repair_history`
+- `id SERIAL PRIMARY KEY`, `user_id TEXT NOT NULL`, `session_id TEXT NOT NULL`
+- `device_id TEXT NOT NULL`, `issue_id TEXT NOT NULL`, `problem_text TEXT NOT NULL`
+- `score INTEGER`, `decision TEXT`, `saved_at TIMESTAMPTZ DEFAULT NOW()`
+
+### `user_profiles`
+- `user_id TEXT PRIMARY KEY`, `email TEXT`, `full_name TEXT`, `phone_number TEXT`
+
+---
+
+## 4. Seeding & Migrations
+
+Run the schema and seed script via:
+
+```bash
+npm run db:seed
 ```
 
-### DiagnosticRule
-
-```json
-{
-  "PK": "DEVICE#laptop",
-  "SK": "RULE#not_charging",
-  "ruleId": "not_charging",
-  "symptomLabel": "Laptop not charging",
-  "questions": [
-    { "id": "charging_led", "text": "Does the charging LED turn on?", "type": "boolean" },
-    {
-      "id": "works_on_battery",
-      "text": "Does the laptop work on battery alone?",
-      "type": "boolean"
-    },
-    {
-      "id": "intermittent",
-      "text": "Does it charge intermittently (comes and goes)?",
-      "type": "boolean"
-    },
-    {
-      "id": "tested_other_charger",
-      "text": "Have you tested another compatible charger?",
-      "type": "boolean"
-    }
-  ],
-  "dangerousFlags": ["burning_smell", "sparks", "swollen_battery"],
-  "possibleIssues": ["charging_port", "charger", "battery", "charging_circuit"]
-}
-```
-
-### RepairData (DEMO/ESTIMATED DATA — clearly labeled)
-
-```json
-{
-  "PK": "DEVICE#laptop",
-  "SK": "REPAIRDATA#charging_port",
-  "issueId": "charging_port",
-  "issueLabel": "Charging Port",
-  "isDemoData": true,
-  "partsAvailability": "GOOD",
-  "repairComplexity": "MEDIUM",
-  "repairCostMinINR": 400,
-  "repairCostMaxINR": 1200,
-  "replacementCostMinINR": 35000,
-  "replacementCostMaxINR": 60000,
-  "expectedRepairTimeDays": 2,
-  "expectedRemainingUsabilityYears": 2
-}
-```
-
-### Provider (MOCK DATA)
-
-```json
-{
-  "PK": "PROVIDER#p001",
-  "SK": "METADATA",
-  "GSI1PK": "PROVIDERCAT#laptop",
-  "GSI1SK": "CITY#Bengaluru",
-  "providerId": "p001",
-  "isMockData": true,
-  "name": "QuickFix Laptop Care (Demo)",
-  "city": "Bengaluru",
-  "rating": 4.3,
-  "categories": ["laptop"],
-  "contact": "demo-only@example.com"
-}
-```
-
-### DiagnosisSession
-
-```json
-{
-  "PK": "SESSION#3f2a...",
-  "SK": "METADATA",
-  "sessionId": "3f2a...",
-  "deviceId": "laptop",
-  "problemText": "Laptop not charging",
-  "answers": {
-    "charging_led": false,
-    "works_on_battery": true,
-    "intermittent": false,
-    "tested_other_charger": true
-  },
-  "status": "COMPLETE",
-  "result": { "likelyIssue": "charging_port", "score": 82, "comparison": "repair_recommended" },
-  "createdAt": "2026-09-18T10:00:00Z",
-  "ttl": 1760000000
-}
-```
-
-### RepairHistory
-
-```json
-{
-  "PK": "USER#3f2a...",
-  "SK": "HISTORY#2026-09-18T10:02:00Z",
-  "sessionId": "3f2a...",
-  "deviceId": "laptop",
-  "issueId": "charging_port",
-  "score": 82,
-  "decision": "repair_recommended"
-}
-```
-
-## 5. Relationships
-
-- A `Device` has many `DiagnosticRules` and many `RepairData` records (one per possible issue).
-- A `DiagnosisSession` references exactly one `Device` and, once complete, exactly one matched issue in `RepairData`.
-- A `RepairHistory` item is a lightweight snapshot of a completed `DiagnosisSession`, scoped to the anonymous `sessionId` acting as the user identity for MVP.
-- `Providers` are independent of sessions — looked up by device category (and optionally city) at display time.
+The seed script ([`backend/src/scripts/seedPostgres.ts`](file:///c:/Users/Asus/Desktop/BACK2LIFE/backend/src/scripts/seedPostgres.ts)) applies [`backend/src/db/schema.sql`](file:///c:/Users/Asus/Desktop/BACK2LIFE/backend/src/db/schema.sql) and inserts baseline device catalogs, diagnostic rules, repair benchmarks, and provider records idempotently.

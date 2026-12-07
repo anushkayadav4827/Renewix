@@ -10,6 +10,10 @@ import {
   sendPasswordResetEmail,
   signInWithPopup,
   GoogleAuthProvider,
+  getAdditionalUserInfo,
+  RecaptchaVerifier,
+  signInWithPhoneNumber,
+  ConfirmationResult,
   signOut,
   onAuthStateChanged,
 } from 'firebase/auth';
@@ -28,9 +32,9 @@ export interface RenewixUserProfile {
 
 let firebaseAppPromise: Promise<FirebaseApp | null> | null = null;
 let authInstance: Auth | null = null;
+let recaptchaVerifierInstance: RecaptchaVerifier | null = null;
 
 async function loadFirebaseConfig(): Promise<Record<string, any> | null> {
-  // 1. When hosted on Firebase Hosting, load native reserved config cleanly (zero keys in JS bundle)
   try {
     if (typeof window !== 'undefined' && !window.location.hostname.includes('localhost')) {
       const res = await fetch('/__/firebase/init.json');
@@ -42,7 +46,6 @@ async function loadFirebaseConfig(): Promise<Record<string, any> | null> {
     // ignore and try backend config
   }
 
-  // 2. Local dev: fetch public Web App config from backend /auth/config
   try {
     const res = await fetch(`${API_BASE_URL}/auth/config`);
     if (res.ok) {
@@ -53,7 +56,6 @@ async function loadFirebaseConfig(): Promise<Record<string, any> | null> {
     // ignore
   }
 
-  // 3. Fallback to Firebase Hosting init endpoint when testing locally without backend running
   try {
     const res = await fetch('https://renewix-8a159.firebaseapp.com/__/firebase/init.json');
     if (res.ok) return await res.json();
@@ -120,11 +122,11 @@ export function getOrCreateGuestId(): string {
 
 // ─── User Profile & Phone Persistence (PostgreSQL + Local Cache) ──────────────
 
-export function getCachedUserProfile(email?: string): RenewixUserProfile | null {
+export function getCachedUserProfile(emailOrPhone?: string): RenewixUserProfile | null {
   try {
-    if (email) {
-      const byEmail = localStorage.getItem(`renewix_profile_${email.toLowerCase()}`);
-      if (byEmail) return JSON.parse(byEmail);
+    if (emailOrPhone) {
+      const byKey = localStorage.getItem(`renewix_profile_${emailOrPhone.toLowerCase()}`);
+      if (byKey) return JSON.parse(byKey);
     }
     const active = localStorage.getItem('renewix_active_profile');
     if (active) return JSON.parse(active);
@@ -136,13 +138,17 @@ export function getCachedUserProfile(email?: string): RenewixUserProfile | null 
 
 export async function saveUserProfile(profile: RenewixUserProfile): Promise<void> {
   try {
+    const keyRef = profile.email || profile.phoneNumber;
     const merged: RenewixUserProfile = {
-      ...getCachedUserProfile(profile.email),
+      ...getCachedUserProfile(keyRef),
       ...profile,
     };
     localStorage.setItem('renewix_active_profile', JSON.stringify(merged));
     if (merged.email) {
       localStorage.setItem(`renewix_profile_${merged.email.toLowerCase()}`, JSON.stringify(merged));
+    }
+    if (merged.phoneNumber) {
+      localStorage.setItem(`renewix_profile_${merged.phoneNumber.toLowerCase()}`, JSON.stringify(merged));
     }
   } catch {
     // ignore storage errors
@@ -169,12 +175,12 @@ export async function saveUserProfile(profile: RenewixUserProfile): Promise<void
 export async function fetchUserProfile(): Promise<RenewixUserProfile | null> {
   const user = await getCurrentFirebaseUser();
   if (!user) {
-    // Guest user: return null or manual guest phone only if explicitly saved
     return null;
   }
 
   const email = user.email || undefined;
-  const local = getCachedUserProfile(email) || {};
+  const phone = user.phoneNumber || undefined;
+  const local = getCachedUserProfile(email || phone) || {};
 
   let serverProfile: RenewixUserProfile | null = null;
   try {
@@ -199,13 +205,16 @@ export async function fetchUserProfile(): Promise<RenewixUserProfile | null> {
     uid: user.uid,
     email: email || serverProfile?.email || local.email,
     fullName: serverProfile?.fullName || user.displayName || local.fullName,
-    phoneNumber: serverProfile?.phoneNumber || user.phoneNumber || local.phoneNumber,
+    phoneNumber: phone || serverProfile?.phoneNumber || local.phoneNumber,
   };
 
   try {
     localStorage.setItem('renewix_active_profile', JSON.stringify(merged));
     if (merged.email) {
       localStorage.setItem(`renewix_profile_${merged.email.toLowerCase()}`, JSON.stringify(merged));
+    }
+    if (merged.phoneNumber) {
+      localStorage.setItem(`renewix_profile_${merged.phoneNumber.toLowerCase()}`, JSON.stringify(merged));
     }
   } catch {
     // ignore
@@ -256,15 +265,121 @@ export async function signUpWithEmail(
   return cred;
 }
 
-export async function signInWithGoogle() {
+/**
+ * Google OAuth Sign-In / Sign-Up with strict Sign-Up-First check on Login tab.
+ * If mode === 'login' and Google account is brand-new (isNewUser === true),
+ * automatically deletes the auto-created user and rejects with 'auth/unregistered-google'.
+ */
+export async function signInWithGoogle(mode: 'login' | 'register' = 'login') {
   const auth = await initFirebaseAuth();
   if (!auth) throw new Error('Firebase Authentication is not configured yet.');
   const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
   const cred = await signInWithPopup(auth, provider);
+  const additional = getAdditionalUserInfo(cred);
+
+  if (mode === 'login' && additional?.isNewUser) {
+    try {
+      await cred.user.delete();
+    } catch {
+      // fallback signOut even if delete requires recent login
+    }
+    await signOut(auth);
+    const err: any = new Error(
+      'This Google account has not signed up on Renewix yet. Please sign up first!'
+    );
+    err.code = 'auth/unregistered-google';
+    throw err;
+  }
+
   await saveUserProfile({
     uid: cred.user.uid,
     email: cred.user.email || undefined,
     fullName: cred.user.displayName || undefined,
+    phoneNumber: cred.user.phoneNumber || undefined,
+  });
+  await fetchUserProfile();
+  return cred;
+}
+
+export function normalizeE164Phone(raw: string): string {
+  const cleaned = raw.replace(/[\s\-()]/g, '');
+  if (cleaned.startsWith('+')) return cleaned;
+  // Default to +91 for 10-digit Indian mobile numbers
+  if (/^\d{10}$/.test(cleaned)) return `+91${cleaned}`;
+  return `+${cleaned}`;
+}
+
+export async function sendPhoneOtp(
+  rawPhone: string,
+  containerId: string
+): Promise<ConfirmationResult> {
+  const auth = await initFirebaseAuth();
+  if (!auth) throw new Error('Firebase Authentication is not configured yet.');
+
+  const phoneE164 = normalizeE164Phone(rawPhone);
+  if (!/^\+[1-9]\d{7,14}$/.test(phoneE164)) {
+    const err: any = new Error('Please enter a valid phone number with country code (e.g. +91 9876543210).');
+    err.code = 'auth/invalid-phone-number';
+    throw err;
+  }
+
+  // Recreate verifier cleanly each request to avoid stale reCAPTCHA tokens
+  if (recaptchaVerifierInstance) {
+    try {
+      recaptchaVerifierInstance.clear();
+    } catch {
+      // ignore
+    }
+    recaptchaVerifierInstance = null;
+  }
+
+  recaptchaVerifierInstance = new RecaptchaVerifier(auth, containerId, {
+    size: 'invisible',
+  });
+
+  return signInWithPhoneNumber(auth, phoneE164, recaptchaVerifierInstance);
+}
+
+export async function verifyPhoneOtp(
+  confirmation: ConfirmationResult,
+  otpCode: string,
+  mode: 'login' | 'register' = 'login',
+  fullName?: string,
+  email?: string
+) {
+  const auth = await initFirebaseAuth();
+  if (!auth) throw new Error('Firebase Authentication is not configured yet.');
+
+  const cred = await confirmation.confirm(otpCode.trim());
+  const additional = getAdditionalUserInfo(cred);
+
+  if (mode === 'login' && additional?.isNewUser) {
+    try {
+      await cred.user.delete();
+    } catch {
+      // ignore
+    }
+    await signOut(auth);
+    const err: any = new Error(
+      'This phone number is not registered on Renewix yet. Please sign up first!'
+    );
+    err.code = 'auth/unregistered-phone';
+    throw err;
+  }
+
+  if (fullName?.trim()) {
+    try {
+      await updateProfile(cred.user, { displayName: fullName.trim() });
+    } catch {
+      // non-fatal
+    }
+  }
+
+  await saveUserProfile({
+    uid: cred.user.uid,
+    email: email?.trim() || cred.user.email || undefined,
+    fullName: fullName?.trim() || cred.user.displayName || undefined,
     phoneNumber: cred.user.phoneNumber || undefined,
   });
   await fetchUserProfile();

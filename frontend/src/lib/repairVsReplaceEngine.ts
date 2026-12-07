@@ -5,8 +5,8 @@
  * Logic defined exactly as in Design.md §16.
  *
  * RULES (Rules.md):
- *  - Never called by Bedrock. Never runs in the browser.
- *  - All inputs come from RepairData DynamoDB records + computed score from repairabilityEngine.
+ *  - Deterministic decision engine; never invented by an LLM.
+ *  - All inputs come from repair_data benchmarks + computed score from repairabilityEngine.
  *  - The "confidence" field is always "demo_estimate" when isDemoData=true (MVP).
  */
 
