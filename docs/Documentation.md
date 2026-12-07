@@ -2,9 +2,10 @@
 
 ## 1. Prerequisites
 
-- **Node.js 20+** and **npm**
-- **PostgreSQL 15+** (optional for quick local dev — backend automatically falls back to in-memory storage if `DATABASE_URL` is unset)
-- **Firebase CLI** (`npm install -g firebase-tools`) for deploying frontend to Firebase Hosting (`renewix-8a159`)
+- Node.js 20+, npm 10+
+- Groq API key (`GROQ_API_KEY`) from [console.groq.com](https://console.groq.com)
+- PostgreSQL 15+ (optional locally — backend falls back cleanly to pre-seeded in-memory mode if `DATABASE_URL` is omitted)
+- Firebase CLI (`npm install -g firebase-tools`) for hosting deploys
 
 ## 2. Local Development
 
@@ -12,69 +13,61 @@
 git clone <repo>
 cd BACK2LIFE
 npm install
-npm run db:seed               # Applies schema.sql and seeds PostgreSQL tables
-npm run server:backend        # Starts Express 5 REST API (http://localhost:3001)
-npm run dev:frontend          # Starts Vite React SPA dev server
+npm run db:seed               # optional: loads seed data into PostgreSQL if DATABASE_URL is set
+npm run server:backend        # builds & starts Express 5 server at http://localhost:3001
+npm run dev:frontend          # Vite dev server, http://localhost:5173
 ```
 
-Frontend runs with zero client-side environment secret exposure (`VITE_*` variables are intentionally not used). Requests route automatically to `http://localhost:3001` locally or `https://renewix-api.onrender.com` in production.
+Frontend runs with zero client-side environment exposure (`VITE_` secrets removed). API endpoints route to `http://localhost:3001` locally or the configured backend service in production.
 
-## 3. Firebase Authentication Configuration
+## 3. Firebase Configuration
 
-In Firebase Console for project `renewix-8a159` (**Authentication → Sign-in method**), ensure the following providers are enabled:
-- **Email/Password**
-- **Phone** (SMS OTP with invisible reCAPTCHA)
-- **Google**
-
-On Firebase Hosting (`https://renewix-8a159.web.app`), client Firebase configuration loads automatically from `/__/firebase/init.json`. Locally, the frontend fetches safe public configuration from `GET /auth/config`.
+- Enable **Email/Password**, **Phone** (SMS OTP), and **Google** providers in **Firebase Console → Authentication → Sign-in method** for project `renewix-8a159`.
+- Firebase Hosting automatically injects runtime config at `/__/firebase/init.json`; locally, the backend serves `GET /auth/config`.
 
 ## 4. Environment Variables
 
-All secrets are stored strictly server-side in root `.env` / `backend/.env` (never exposed to browser bundles). See [`.env.example`](file:///c:/Users/Asus/Desktop/BACK2LIFE/.env.example):
+**Backend (`backend/.env`):**
+- Required for AI diagnostics: `GROQ_API_KEY`, `GROQ_MODEL_ID=openai/gpt-oss-120b`
+- Optional persistence & Firebase verification: `DATABASE_URL`, `FIREBASE_PROJECT_ID=renewix-8a159`, `FIREBASE_WEB_API_KEY`, `FIREBASE_AUTH_DOMAIN`
+- Optional external integrations: `GEMINI_API_KEY`, `SERPAPI_KEY`, `GOOGLE_PLACE_API`
+- **Frontend:** Zero-Exposure client architecture (no client `.env` or `VITE_` API secrets needed).
 
-- `PORT` (default `3001`)
-- `DATABASE_URL` (PostgreSQL connection string)
-- `FIREBASE_PROJECT_ID` (`renewix-8a159`)
-- `FIREBASE_WEB_API_KEY` (served via `/auth/config` for local dev only)
-- `GROQ_API_KEY` and `GROQ_MODEL_ID` (`qwen/qwen3.8-27b`)
-- `GEMINI_API_KEY` (Vision fallback)
-- `SERPAPI_KEY` (`google_maps` & `google_shopping` live lookups)
-- `GOOGLE_PLACE_API` (optional server-side Google Places enrichment)
+## 5. Database Setup (PostgreSQL)
 
-**Frontend:** Zero client-side secrets. Zero `VITE_*` variables in `frontend/dist/assets/*.js`.
+Run `backend/src/db/schema.sql` (auto-initialized on startup by `backend/src/lib/db.ts` when `DATABASE_URL` is provided) and seed reference data with `npm run db:seed`.
 
-## 5. Database Setup
+## 6. Backend Server Setup
 
-[`backend/src/db/schema.sql`](file:///c:/Users/Asus/Desktop/BACK2LIFE/backend/src/db/schema.sql) defines 8 PostgreSQL tables: `devices`, `diagnostic_rules`, `repair_data`, `providers`, `diagnosis_sessions`, `repair_history`, `cache_entries`, and `user_profiles`. Run `npm run db:seed` against your target `DATABASE_URL` before first launch.
+`backend/src/server.ts` serves all REST routes on Express 5 (`PORT=3001`), keeping all external API keys and JWT validation (`firebaseVerify.ts`) strictly server-side.
 
-## 6. Deployment
+## 7. Deployment
 
-### Frontend (Firebase Hosting)
 ```bash
+# Build workspaces
 npm run build
+
+# Deploy Frontend to Firebase Hosting
 firebase deploy --only hosting --project renewix-8a159
+
+# Deploy Backend + PostgreSQL via Render Blueprint (`render.yaml`)
 ```
 
-### Backend & Database (Render)
-Deploy directly using [`render.yaml`](file:///c:/Users/Asus/Desktop/BACK2LIFE/render.yaml), which provisions `renewix-api` (Node.js 20 + Express 5) and `renewix-postgres` (Managed PostgreSQL). Configure the API keys in the Render service environment dashboard.
-
-## 7. Testing & Verification
+## 8. Testing
 
 ```bash
-npm run build          # Builds frontend (Vite) and backend (TypeScript)
-npm run test:unit      # Runs unit test suite (22 tests)
+npm run build              # compiles backend & frontend TypeScript bundles
+npm run test:unit          # runs deterministic scoring & verdict unit tests (backend)
 ```
-
-## 8. Security Checklist
-
-- Zero `VITE_*` secrets or embedded third-party keys in compiled `frontend/dist/assets/*.js`.
-- Firebase ID tokens verified on protected backend endpoints against Google public x509 certificates ([`backend/src/lib/firebaseVerify.ts`](file:///c:/Users/Asus/Desktop/BACK2LIFE/backend/src/lib/firebaseVerify.ts)).
-- Login tab enforces Sign-Up-First across Email/Password, Google (`isNewUser` check), and Phone OTP.
-- Guest access supported safely via scoped `X-Guest-Id` headers without storing PII.
 
 ## 9. Troubleshooting
 
-- **Firebase `auth/unregistered-google` or `auth/unregistered-phone`:** Expected when clicking Login with a Google account or Phone number that has not completed Sign Up first. Switch to the Sign Up tab to register.
-- **Firebase `auth/configuration-not-found`:** Ensure Email/Password, Phone, and Google providers are enabled in Firebase Authentication → Sign-in method.
-- **CORS errors:** Confirm requests originate from `https://renewix-8a159.web.app` or local Vite dev ports allowed by `backend/src/server.ts`.
-- **PostgreSQL unavailable locally:** Unset `DATABASE_URL` in `.env` to use the built-in in-memory store for quick local testing.
+- **Missing local Postgres:** Expected when developing quickly — leave `DATABASE_URL` unset and `db.ts` automatically runs in-memory with pre-seeded devices, rules, repair data, and providers.
+- **`auth/account-not-registered` on Google/Phone Login:** Users must complete Sign Up first before logging in; guest mode ("Continue Without Login") works immediately without an account.
+- **CORS errors in browser:** Confirm Firebase Hosting origin (`renewix-8a159.web.app`) and localhost origins are allowed in `backend/src/server.ts`.
+
+## 10. Security
+
+- Zero AWS SDKs or credentials anywhere in the repo.
+- Zero `VITE_` secrets compiled into `frontend/dist/assets/*.js`.
+- External API keys (`GROQ_API_KEY`, `GEMINI_API_KEY`, `SERPAPI_KEY`, `GOOGLE_PLACE_API`) stay strictly server-side.

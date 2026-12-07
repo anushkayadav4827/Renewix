@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
-import type { ConfirmationResult } from 'firebase/auth';
 import {
   ShieldCheck,
   Mail,
@@ -16,6 +15,7 @@ import {
   EyeOff,
   KeyRound,
 } from 'lucide-react';
+import type { ConfirmationResult } from 'firebase/auth';
 import {
   signInWithEmail,
   signUpWithEmail,
@@ -28,29 +28,23 @@ import RenewixLogo from '../components/RenewixLogo';
 
 function mapFirebaseAuthError(err: any, mode: 'login' | 'register' | 'forgot'): { message: string; suggestSignUp?: boolean } {
   const code = err?.code || '';
+  if (code === 'auth/account-not-registered') {
+    return {
+      message: err.message,
+      suggestSignUp: true,
+    };
+  }
   if (code === 'auth/configuration-not-found') {
     return {
       message:
-        'Firebase Sign-In is not enabled in the Firebase Console yet. You can click "Continue Without Login" below to use all Renewix features right away.',
-    };
-  }
-  if (code === 'auth/unregistered-google') {
-    return {
-      message: 'This Google account has not signed up on Renewix yet. Please sign up first to create your account.',
-      suggestSignUp: true,
-    };
-  }
-  if (code === 'auth/unregistered-phone') {
-    return {
-      message: 'This phone number has not signed up on Renewix yet. Please switch to Sign Up first to register.',
-      suggestSignUp: true,
+        'Firebase Email/Google/Phone Sign-In has not been initialized yet in Firebase Console. Click "Continue Without Login" to use Renewix immediately.',
     };
   }
   if (code === 'auth/user-not-found' || code === 'auth/invalid-credential' || code === 'auth/wrong-password') {
     return {
       message:
         mode === 'login'
-          ? 'No account found with this email (or password is incorrect). Please sign up first to create an account.'
+          ? 'No account found with these credentials (or wrong password). Please sign up first to create an account.'
           : 'Invalid credentials provided.',
       suggestSignUp: mode === 'login',
     };
@@ -58,6 +52,26 @@ function mapFirebaseAuthError(err: any, mode: 'login' | 'register' | 'forgot'): 
   if (code === 'auth/email-already-in-use') {
     return {
       message: 'An account with this email already exists. Please log in instead.',
+    };
+  }
+  if (code === 'auth/invalid-phone-number') {
+    return {
+      message: 'Please enter a valid phone number with country code (e.g. +91 98765 43210).',
+    };
+  }
+  if (code === 'auth/invalid-verification-code') {
+    return {
+      message: 'Incorrect OTP code. Please double-check the 6-digit SMS code and try again.',
+    };
+  }
+  if (code === 'auth/code-expired') {
+    return {
+      message: 'This OTP code has expired. Please request a new SMS code.',
+    };
+  }
+  if (code === 'auth/quota-exceeded') {
+    return {
+      message: 'Daily free SMS OTP limit reached. Please log in with Email/Password or Google Sign-In instead.',
     };
   }
   if (code === 'auth/weak-password') {
@@ -70,29 +84,9 @@ function mapFirebaseAuthError(err: any, mode: 'login' | 'register' | 'forgot'): 
       message: 'Please enter a valid email address.',
     };
   }
-  if (code === 'auth/invalid-phone-number') {
-    return {
-      message: 'Please enter a valid 10-digit mobile number or include country code (e.g. +91 9876543210).',
-    };
-  }
-  if (code === 'auth/invalid-verification-code') {
-    return {
-      message: 'Incorrect SMS OTP code. Please check the 6-digit code and try again.',
-    };
-  }
-  if (code === 'auth/code-expired') {
-    return {
-      message: 'That OTP code expired. Please request a fresh SMS OTP.',
-    };
-  }
-  if (code === 'auth/quota-exceeded') {
-    return {
-      message: 'Daily SMS OTP quota reached on Firebase free tier. Please sign in with Email/Password or Google.',
-    };
-  }
   if (code === 'auth/too-many-requests') {
     return {
-      message: 'Too many attempts. Please wait a moment or click "Forgot password?" to reset.',
+      message: 'Too many failed attempts. Please wait a moment or click "Forgot password?" to reset.',
     };
   }
   if (code === 'auth/popup-closed-by-user') {
@@ -123,19 +117,14 @@ export default function Auth() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
   // Phone OTP State
-  const [otpCode, setOtpCode] = useState('');
   const [otpConfirmation, setOtpConfirmation] = useState<ConfirmationResult | null>(null);
+  const [otpCode, setOtpCode] = useState('');
+  const [formattedSentPhone, setFormattedSentPhone] = useState('');
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [suggestSignUp, setSuggestSignUp] = useState(false);
   const [successMsg, setSuccessMsg] = useState('');
-
-  const resetMessages = () => {
-    setError('');
-    setSuggestSignUp(false);
-    setSuccessMsg('');
-  };
 
   const redirectAfterLogin = () => {
     localStorage.removeItem('renewix_guest_user');
@@ -151,12 +140,56 @@ export default function Auth() {
     navigate(from, { replace: true });
   };
 
-  const handleEmailAuth = async (e: React.FormEvent) => {
+  const resetFormAlerts = () => {
+    setError('');
+    setSuggestSignUp(false);
+    setSuccessMsg('');
+    setOtpConfirmation(null);
+    setOtpCode('');
+  };
+
+  const handleAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
-    resetMessages();
+    setError('');
+    setSuggestSignUp(false);
+    setSuccessMsg('');
 
     try {
+      // Forgot Password flow (Email)
+      if (authMode === 'forgot') {
+        await sendPasswordReset(email.trim());
+        setSuccessMsg('Password reset link sent to your email! Check your inbox.');
+        setAuthMode('login');
+        return;
+      }
+
+      // Phone Number + SMS OTP flow
+      if (authMethod === 'phone') {
+        if (!otpConfirmation) {
+          const { confirmationResult, formattedPhone } = await sendPhoneOtp(phoneNumber.trim());
+          setOtpConfirmation(confirmationResult);
+          setFormattedSentPhone(formattedPhone);
+          setSuccessMsg(`6-digit SMS OTP sent to ${formattedPhone}. Enter the code below.`);
+        } else {
+          if (otpCode.trim().length < 6) {
+            setError('Please enter the full 6-digit OTP code from your SMS.');
+            setLoading(false);
+            return;
+          }
+          await verifyPhoneOtp(
+            otpConfirmation,
+            otpCode,
+            authMode,
+            authMode === 'register' ? fullName.trim() : undefined,
+            authMode === 'register' ? email.trim() : undefined
+          );
+          redirectAfterLogin();
+        }
+        return;
+      }
+
+      // Standard Email & Password flow
       if (authMode === 'login') {
         await signInWithEmail(email.trim(), password);
         redirectAfterLogin();
@@ -181,40 +214,6 @@ export default function Auth() {
         }
         await signUpWithEmail(email.trim(), password, fullName.trim(), phoneNumber.trim());
         redirectAfterLogin();
-      } else if (authMode === 'forgot') {
-        await sendPasswordReset(email.trim());
-        setSuccessMsg('Password reset link sent to your email! Check your inbox.');
-        setAuthMode('login');
-      }
-    } catch (err: any) {
-      console.error(err);
-      const mapped = mapFirebaseAuthError(err, authMode);
-      setError(mapped.message);
-      setSuggestSignUp(!!mapped.suggestSignUp);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handlePhoneOtpAuth = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLoading(true);
-    resetMessages();
-
-    try {
-      if (!otpConfirmation) {
-        const confirmation = await sendPhoneOtp(phoneNumber.trim(), 'recaptcha-container');
-        setOtpConfirmation(confirmation);
-        setSuccessMsg('6-digit OTP sent via SMS! Please enter it below.');
-      } else {
-        await verifyPhoneOtp(
-          otpConfirmation,
-          otpCode,
-          authMode === 'register' ? 'register' : 'login',
-          fullName.trim(),
-          email.trim()
-        );
-        redirectAfterLogin();
       }
     } catch (err: any) {
       console.error(err);
@@ -228,10 +227,10 @@ export default function Auth() {
 
   const handleGoogleSignIn = async () => {
     setLoading(true);
-    resetMessages();
-    const effectiveMode = authMode === 'register' ? 'register' : 'login';
+    setError('');
+    setSuggestSignUp(false);
     try {
-      await signInWithGoogle(effectiveMode);
+      await signInWithGoogle(authMode === 'register' ? 'register' : 'login');
       redirectAfterLogin();
     } catch (err: any) {
       console.error(err);
@@ -245,7 +244,8 @@ export default function Auth() {
 
   return (
     <div className="max-w-6xl w-full mx-auto py-6 flex items-center justify-center animate-in fade-in slide-in-from-bottom-3 duration-500">
-      <div className="w-full bg-[#F9EBDD] rounded-4xl border border-[#103D29]/15 shadow-editorial-lg overflow-hidden grid grid-cols-1 lg:grid-cols-12 min-h-[660px]">
+      <div id="recaptcha-container" />
+      <div className="w-full bg-[#F9EBDD] rounded-4xl border border-[#103D29]/15 shadow-editorial-lg overflow-hidden grid grid-cols-1 lg:grid-cols-12 min-h-[650px]">
         {/* Left Column: Forest Green Brand Showcase */}
         <div className="lg:col-span-5 bg-gradient-to-b from-[#0B2D20] via-[#103D29] to-[#071F16] text-white p-8 sm:p-12 flex flex-col justify-between relative overflow-hidden">
           <div className="absolute top-0 right-0 w-64 h-64 bg-[#F9C49B]/10 rounded-full blur-[90px] pointer-events-none" />
@@ -268,7 +268,7 @@ export default function Auth() {
                 </span>
               </h2>
               <p className="text-xs sm:text-sm text-white/75 leading-relaxed">
-                Sign up with Email, Phone (SMS OTP), or Google to save your repair history and auto-fill alert notifications — or continue directly as a guest.
+                Sign up with Email, Phone OTP (SMS), or Google to sync your quotes and auto-fetch your number for price-drop alerts — or continue directly as a guest.
               </p>
             </div>
           </div>
@@ -299,9 +299,7 @@ export default function Auth() {
                   type="button"
                   onClick={() => {
                     setAuthMode('register');
-                    setOtpConfirmation(null);
-                    setOtpCode('');
-                    resetMessages();
+                    resetFormAlerts();
                   }}
                   className="text-xs font-bold text-[#103D29] hover:underline cursor-pointer"
                 >
@@ -313,9 +311,7 @@ export default function Auth() {
                   type="button"
                   onClick={() => {
                     setAuthMode('login');
-                    setOtpConfirmation(null);
-                    setOtpCode('');
-                    resetMessages();
+                    resetFormAlerts();
                   }}
                   className="text-xs font-bold text-[#103D29] hover:underline cursor-pointer"
                 >
@@ -325,24 +321,22 @@ export default function Auth() {
             </div>
 
             <p className="text-xs sm:text-sm text-[#68736A]">
-              {authMode === 'login' && 'Log in with your registered Email, Phone OTP, or Google account.'}
-              {authMode === 'register' && 'Sign up first to create your Renewix account and sync your phone number for notifications.'}
+              {authMode === 'login' && 'Log in with an existing account, or click Sign Up first if you are new.'}
+              {authMode === 'register' && 'Create a free account via Email, Phone OTP, or Google.'}
               {authMode === 'forgot' && "Enter your registered email address and we'll send a password reset link."}
             </p>
           </div>
 
-          {/* Method Switcher: Email & Password vs Phone & SMS OTP */}
+          {/* Auth Method Toggle (Email vs Phone SMS OTP) */}
           {authMode !== 'forgot' && (
-            <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-[#103D29]/10 border border-[#103D29]/15">
+            <div className="grid grid-cols-2 p-1 rounded-2xl bg-[#103D29]/10 border border-[#103D29]/10">
               <button
                 type="button"
                 onClick={() => {
                   setAuthMethod('email');
-                  setOtpConfirmation(null);
-                  setOtpCode('');
-                  resetMessages();
+                  resetFormAlerts();
                 }}
-                className={`py-2.5 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                className={`py-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
                   authMethod === 'email'
                     ? 'bg-[#103D29] text-white shadow-xs'
                     : 'text-[#17251D] hover:bg-white/50'
@@ -355,18 +349,16 @@ export default function Auth() {
                 type="button"
                 onClick={() => {
                   setAuthMethod('phone');
-                  setOtpConfirmation(null);
-                  setOtpCode('');
-                  resetMessages();
+                  resetFormAlerts();
                 }}
-                className={`py-2.5 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                className={`py-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
                   authMethod === 'phone'
                     ? 'bg-[#103D29] text-white shadow-xs'
                     : 'text-[#17251D] hover:bg-white/50'
                 }`}
               >
                 <Phone className="w-3.5 h-3.5" />
-                <span>Phone (SMS OTP)</span>
+                <span>Phone OTP (SMS)</span>
               </button>
             </div>
           )}
@@ -380,13 +372,11 @@ export default function Auth() {
                   type="button"
                   onClick={() => {
                     setAuthMode('register');
-                    setOtpConfirmation(null);
-                    setOtpCode('');
-                    resetMessages();
+                    resetFormAlerts();
                   }}
                   className="text-xs font-extrabold text-[#103D29] underline hover:opacity-80 cursor-pointer"
                 >
-                  Switch to Sign Up to create an account first →
+                  Create an account first (Sign Up) →
                 </button>
               )}
             </div>
@@ -398,25 +388,25 @@ export default function Auth() {
             </div>
           )}
 
-          {/* ─── EMAIL & PASSWORD FORM ─── */}
-          {authMethod === 'email' || authMode === 'forgot' ? (
-            <form onSubmit={handleEmailAuth} className="space-y-3.5">
-              {authMode === 'register' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-[#17251D] block">Full Name (Optional)</label>
-                    <div className="relative">
-                      <User className="w-4 h-4 text-[#68736A] absolute left-3.5 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        value={fullName}
-                        onChange={(e) => setFullName(e.target.value)}
-                        placeholder="e.g. Anushka Yadav"
-                        className="w-full bg-white border border-[#103D29]/15 rounded-2xl pl-10 pr-4 py-3 text-sm text-[#17251D] focus:outline-none focus:border-[#103D29] focus:ring-1 focus:ring-[#103D29] transition-all"
-                      />
-                    </div>
+          {/* Authentication Form */}
+          <form onSubmit={handleAuth} className="space-y-3.5">
+            {authMode === 'register' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-bold text-[#17251D] block">Full Name (Optional)</label>
+                  <div className="relative">
+                    <User className="w-4 h-4 text-[#68736A] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      placeholder="e.g. Anushka Yadav"
+                      className="w-full bg-white border border-[#103D29]/15 rounded-2xl pl-10 pr-4 py-3 text-sm text-[#17251D] focus:outline-none focus:border-[#103D29] focus:ring-1 focus:ring-[#103D29] transition-all"
+                    />
                   </div>
+                </div>
 
+                {authMethod === 'email' ? (
                   <div className="space-y-1.5">
                     <label className="text-xs font-bold text-[#17251D] block">Phone Number (For Alerts)</label>
                     <div className="relative">
@@ -430,132 +420,7 @@ export default function Auth() {
                       />
                     </div>
                   </div>
-                </div>
-              )}
-
-              {/* Email Input */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-[#17251D] block">Email Address *</label>
-                <div className="relative">
-                  <Mail className="w-4 h-4 text-[#68736A] absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="name@example.com"
-                    className="w-full bg-white border border-[#103D29]/15 rounded-2xl pl-10 pr-4 py-3 text-sm text-[#17251D] focus:outline-none focus:border-[#103D29] focus:ring-1 focus:ring-[#103D29] transition-all"
-                    required
-                  />
-                </div>
-              </div>
-
-              {/* Password Input with Show/Hide Eye Toggle */}
-              {(authMode === 'login' || authMode === 'register') && (
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs font-bold text-[#17251D]">Password *</label>
-                    {authMode === 'login' && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAuthMode('forgot');
-                          resetMessages();
-                        }}
-                        className="text-xs text-[#68736A] hover:text-[#103D29] transition-colors cursor-pointer"
-                      >
-                        Forgot password?
-                      </button>
-                    )}
-                  </div>
-                  <div className="relative">
-                    <Lock className="w-4 h-4 text-[#68736A] absolute left-3.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      type={showPassword ? 'text' : 'password'}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="••••••••"
-                      className="w-full bg-white border border-[#103D29]/15 rounded-2xl pl-10 pr-11 py-3 text-sm text-[#17251D] focus:outline-none focus:border-[#103D29] focus:ring-1 focus:ring-[#103D29] transition-all"
-                      required
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((prev) => !prev)}
-                      className="absolute right-3.5 top-1/2 -translate-y-1/2 text-[#68736A] hover:text-[#103D29] transition-colors cursor-pointer"
-                      aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    >
-                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* Confirm Password with Show/Hide Eye Toggle */}
-              {authMode === 'register' && (
-                <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-[#17251D] block">Confirm Password *</label>
-                  <div className="relative">
-                    <Lock className="w-4 h-4 text-[#68736A] absolute left-3.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      type={showConfirmPassword ? 'text' : 'password'}
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      placeholder="••••••••"
-                      className="w-full bg-white border border-[#103D29]/15 rounded-2xl pl-10 pr-11 py-3 text-sm text-[#17251D] focus:outline-none focus:border-[#103D29] focus:ring-1 focus:ring-[#103D29] transition-all"
-                      required
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowConfirmPassword((prev) => !prev)}
-                      className="absolute right-3.5 top-1/2 -translate-y-1/2 text-[#68736A] hover:text-[#103D29] transition-colors cursor-pointer"
-                      aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
-                    >
-                      {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={loading}
-                className="btn-peach w-full !py-3.5 !text-sm justify-center shadow-md disabled:opacity-50 cursor-pointer flex items-center gap-2"
-              >
-                {loading ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin text-[#16301F]" />
-                    <span>Processing...</span>
-                  </>
                 ) : (
-                  <>
-                    <span>
-                      {authMode === 'login' && 'Sign In to Renewix'}
-                      {authMode === 'register' && 'Create Account'}
-                      {authMode === 'forgot' && 'Send Reset Link'}
-                    </span>
-                    <ArrowRight className="w-4 h-4 text-[#16301F]" />
-                  </>
-                )}
-              </button>
-            </form>
-          ) : (
-            /* ─── PHONE NUMBER + SMS OTP FORM ─── */
-            <form onSubmit={handlePhoneOtpAuth} className="space-y-3.5">
-              {authMode === 'register' && !otpConfirmation && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-[#17251D] block">Full Name (Optional)</label>
-                    <div className="relative">
-                      <User className="w-4 h-4 text-[#68736A] absolute left-3.5 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        value={fullName}
-                        onChange={(e) => setFullName(e.target.value)}
-                        placeholder="e.g. Anushka Yadav"
-                        className="w-full bg-white border border-[#103D29]/15 rounded-2xl pl-10 pr-4 py-3 text-sm text-[#17251D] focus:outline-none focus:border-[#103D29] focus:ring-1 focus:ring-[#103D29] transition-all"
-                      />
-                    </div>
-                  </div>
-
                   <div className="space-y-1.5">
                     <label className="text-xs font-bold text-[#17251D] block">Email (Optional)</label>
                     <div className="relative">
@@ -569,143 +434,231 @@ export default function Auth() {
                       />
                     </div>
                   </div>
-                </div>
-              )}
-
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-[#17251D] block">Mobile Number *</label>
-                <div className="relative">
-                  <Phone className="w-4 h-4 text-[#68736A] absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="tel"
-                    value={phoneNumber}
-                    onChange={(e) => setPhoneNumber(e.target.value)}
-                    disabled={!!otpConfirmation}
-                    placeholder="+91 98765 43210"
-                    className="w-full bg-white border border-[#103D29]/15 rounded-2xl pl-10 pr-4 py-3 text-sm text-[#17251D] focus:outline-none focus:border-[#103D29] focus:ring-1 focus:ring-[#103D29] transition-all disabled:opacity-60"
-                    required
-                  />
-                </div>
-                <p className="text-[11px] text-[#68736A]">
-                  10-digit Indian numbers default to +91 automatically, or include your country code.
-                </p>
+                )}
               </div>
+            )}
 
-              {otpConfirmation && (
+            {/* PHONE OTP FLOW */}
+            {authMethod === 'phone' && authMode !== 'forgot' ? (
+              <>
                 <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs font-bold text-[#17251D]">6-Digit SMS OTP *</label>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOtpConfirmation(null);
-                        setOtpCode('');
-                        resetMessages();
-                      }}
-                      className="text-xs font-bold text-[#103D29] hover:underline cursor-pointer"
-                    >
-                      Change number
-                    </button>
-                  </div>
+                  <label className="text-xs font-bold text-[#17251D] block">Phone Number *</label>
                   <div className="relative">
-                    <KeyRound className="w-4 h-4 text-[#68736A] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <Phone className="w-4 h-4 text-[#68736A] absolute left-3.5 top-1/2 -translate-y-1/2" />
                     <input
-                      type="text"
-                      inputMode="numeric"
-                      maxLength={6}
-                      value={otpCode}
-                      onChange={(e) => setOtpCode(e.target.value)}
-                      placeholder="123456"
-                      className="w-full bg-white border border-[#103D29]/15 rounded-2xl pl-10 pr-4 py-3 text-sm font-mono tracking-widest text-[#17251D] focus:outline-none focus:border-[#103D29] focus:ring-1 focus:ring-[#103D29] transition-all"
+                      type="tel"
+                      value={phoneNumber}
+                      onChange={(e) => setPhoneNumber(e.target.value)}
+                      disabled={!!otpConfirmation}
+                      placeholder="+91 98765 43210"
+                      className="w-full bg-white border border-[#103D29]/15 rounded-2xl pl-10 pr-4 py-3 text-sm text-[#17251D] focus:outline-none focus:border-[#103D29] focus:ring-1 focus:ring-[#103D29] transition-all disabled:opacity-60"
                       required
                     />
                   </div>
                 </div>
-              )}
 
-              <div id="recaptcha-container" />
+                {otpConfirmation && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-bold text-[#17251D]">6-Digit SMS OTP Code *</label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOtpConfirmation(null);
+                          setOtpCode('');
+                          setSuccessMsg('');
+                        }}
+                        className="text-xs font-semibold text-[#103D29] hover:underline cursor-pointer"
+                      >
+                        Change Number
+                      </button>
+                    </div>
+                    <div className="relative">
+                      <KeyRound className="w-4 h-4 text-[#68736A] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={otpCode}
+                        onChange={(e) => setOtpCode(e.target.value)}
+                        placeholder="123456"
+                        maxLength={6}
+                        className="w-full bg-white border border-[#103D29]/15 rounded-2xl pl-10 pr-4 py-3 text-sm font-mono tracking-widest text-[#17251D] focus:outline-none focus:border-[#103D29] focus:ring-1 focus:ring-[#103D29] transition-all"
+                        required
+                      />
+                    </div>
+                    <p className="text-[11px] text-[#68736A]">
+                      Sent via SMS to <strong>{formattedSentPhone}</strong>.
+                    </p>
+                  </div>
+                )}
+              </>
+            ) : (
+              /* EMAIL & PASSWORD FLOW */
+              <>
+                <div className="space-y-1.5">
+                  <label className="text-xs font-bold text-[#17251D] block">Email Address *</label>
+                  <div className="relative">
+                    <Mail className="w-4 h-4 text-[#68736A] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="name@example.com"
+                      className="w-full bg-white border border-[#103D29]/15 rounded-2xl pl-10 pr-4 py-3 text-sm text-[#17251D] focus:outline-none focus:border-[#103D29] focus:ring-1 focus:ring-[#103D29] transition-all"
+                      required
+                    />
+                  </div>
+                </div>
 
-              <button
-                type="submit"
-                disabled={loading}
-                className="btn-peach w-full !py-3.5 !text-sm justify-center shadow-md disabled:opacity-50 cursor-pointer flex items-center gap-2"
-              >
-                {loading ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin text-[#16301F]" />
-                    <span>{otpConfirmation ? 'Verifying OTP...' : 'Sending SMS OTP...'}</span>
-                  </>
-                ) : (
-                  <>
-                    <span>
-                      {otpConfirmation
+                {(authMode === 'login' || authMode === 'register') && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-bold text-[#17251D]">Password *</label>
+                      {authMode === 'login' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAuthMode('forgot');
+                            resetFormAlerts();
+                          }}
+                          className="text-xs text-[#68736A] hover:text-[#103D29] transition-colors cursor-pointer"
+                        >
+                          Forgot password?
+                        </button>
+                      )}
+                    </div>
+                    <div className="relative">
+                      <Lock className="w-4 h-4 text-[#68736A] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type={showPassword ? 'text' : 'password'}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="••••••••"
+                        className="w-full bg-white border border-[#103D29]/15 rounded-2xl pl-10 pr-11 py-3 text-sm text-[#17251D] focus:outline-none focus:border-[#103D29] focus:ring-1 focus:ring-[#103D29] transition-all"
+                        required
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-[#68736A] hover:text-[#103D29] transition-colors cursor-pointer"
+                        aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      >
+                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {authMode === 'register' && (
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-[#17251D] block">Confirm Password *</label>
+                    <div className="relative">
+                      <Lock className="w-4 h-4 text-[#68736A] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type={showConfirmPassword ? 'text' : 'password'}
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        placeholder="••••••••"
+                        className="w-full bg-white border border-[#103D29]/15 rounded-2xl pl-10 pr-11 py-3 text-sm text-[#17251D] focus:outline-none focus:border-[#103D29] focus:ring-1 focus:ring-[#103D29] transition-all"
+                        required
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowConfirmPassword((prev) => !prev)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-[#68736A] hover:text-[#103D29] transition-colors cursor-pointer"
+                        aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                      >
+                        {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+
+            {/* Submit Button */}
+            <button
+              type="submit"
+              disabled={loading}
+              className="btn-peach w-full !py-3.5 !text-sm justify-center shadow-md disabled:opacity-50 cursor-pointer flex items-center gap-2"
+            >
+              {loading ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin text-[#16301F]" />
+                  <span>Processing...</span>
+                </>
+              ) : (
+                <>
+                  <span>
+                    {authMode === 'forgot'
+                      ? 'Send Reset Link'
+                      : authMethod === 'phone'
+                      ? otpConfirmation
                         ? authMode === 'register'
                           ? 'Verify OTP & Create Account'
                           : 'Verify OTP & Sign In'
-                        : 'Send SMS OTP'}
-                    </span>
-                    <ArrowRight className="w-4 h-4 text-[#16301F]" />
-                  </>
-                )}
-              </button>
-            </form>
-          )}
+                        : 'Send SMS OTP Code'
+                      : authMode === 'login'
+                      ? 'Sign In to Renewix'
+                      : 'Create Account'}
+                  </span>
+                  <ArrowRight className="w-4 h-4 text-[#16301F]" />
+                </>
+              )}
+            </button>
 
-          {/* Secondary Actions: Google & Guest Mode */}
-          {authMode !== 'forgot' && (
-            <div className="pt-1 space-y-2.5">
-              <div className="relative flex py-1 items-center">
-                <div className="flex-grow border-t border-[#103D29]/10" />
-                <span className="flex-shrink mx-3 text-[11px] font-bold uppercase tracking-wider text-[#68736A]">
-                  Or continue with
-                </span>
-                <div className="flex-grow border-t border-[#103D29]/10" />
+            {authMode !== 'forgot' && (
+              <div className="pt-2 space-y-2.5">
+                <div className="relative flex py-1 items-center">
+                  <div className="flex-grow border-t border-[#103D29]/10" />
+                  <span className="flex-shrink mx-3 text-[11px] font-bold uppercase tracking-wider text-[#68736A]">
+                    Or continue with
+                  </span>
+                  <div className="flex-grow border-t border-[#103D29]/10" />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleGoogleSignIn}
+                    disabled={loading}
+                    className="w-full py-3 rounded-2xl bg-white border border-[#103D29]/15 hover:bg-white/80 text-xs font-bold text-[#17251D] flex items-center justify-center gap-2 transition-all cursor-pointer shadow-xs"
+                  >
+                    <svg className="w-4 h-4" viewBox="0 0 24 24">
+                      <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
+                      <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
+                      <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" />
+                      <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" />
+                    </svg>
+                    <span>{authMode === 'register' ? 'Sign Up with Google' : 'Log In with Google'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleContinueAsGuest}
+                    className="w-full py-3 rounded-2xl bg-[#D9E5C4]/70 hover:bg-[#D9E5C4] border border-[#103D29]/20 text-xs font-extrabold text-[#103D29] flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                  >
+                    <UserCheck className="w-4 h-4" />
+                    <span>Continue Without Login</span>
+                  </button>
+                </div>
               </div>
+            )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {authMode !== 'login' && (
+              <div className="text-center pt-1">
                 <button
                   type="button"
-                  onClick={handleGoogleSignIn}
-                  disabled={loading}
-                  className="w-full py-3 rounded-2xl bg-white border border-[#103D29]/15 hover:bg-white/80 text-xs font-bold text-[#17251D] flex items-center justify-center gap-2 transition-all cursor-pointer shadow-xs"
+                  onClick={() => {
+                    setAuthMode('login');
+                    resetFormAlerts();
+                  }}
+                  className="text-xs font-semibold text-[#68736A] hover:text-[#103D29] transition-colors cursor-pointer"
                 >
-                  <svg className="w-4 h-4" viewBox="0 0 24 24">
-                    <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
-                    <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
-                    <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" />
-                    <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" />
-                  </svg>
-                  <span>{authMode === 'register' ? 'Sign Up with Google' : 'Log In with Google'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleContinueAsGuest}
-                  className="w-full py-3 rounded-2xl bg-[#D9E5C4]/70 hover:bg-[#D9E5C4] border border-[#103D29]/20 text-xs font-extrabold text-[#103D29] flex items-center justify-center gap-1.5 transition-all cursor-pointer"
-                >
-                  <UserCheck className="w-4 h-4" />
-                  <span>Continue Without Login</span>
+                  ← Back to Login
                 </button>
               </div>
-            </div>
-          )}
-
-          {authMode !== 'login' && (
-            <div className="text-center pt-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthMode('login');
-                  setOtpConfirmation(null);
-                  setOtpCode('');
-                  resetMessages();
-                }}
-                className="text-xs font-semibold text-[#68736A] hover:text-[#103D29] transition-colors cursor-pointer"
-              >
-                ← Back to Login
-              </button>
-            </div>
-          )}
+            )}
+          </form>
         </div>
       </div>
     </div>

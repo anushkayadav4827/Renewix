@@ -1,88 +1,36 @@
-# schema.md — Renewix (PostgreSQL)
+# schema.md — Renewix
 
-Renewix uses an open-source **PostgreSQL** relational database defined in [`backend/src/db/schema.sql`](file:///c:/Users/Asus/Desktop/BACK2LIFE/backend/src/db/schema.sql), accessed through `pg` connection pooling in [`backend/src/lib/db.ts`](file:///c:/Users/Asus/Desktop/BACK2LIFE/backend/src/lib/db.ts). When `DATABASE_URL` is omitted locally, `db.ts` provides a seamless in-memory fallback.
+Open-source **PostgreSQL** relational database defined in `backend/src/db/schema.sql` (replaces the legacy DynamoDB single-table layout), with an automatic pre-seeded in-memory fallback when `DATABASE_URL` is omitted locally.
 
----
+## 1. Table Design
 
-## 1. Tables Overview
+| Table                | Primary Key                          | Key Indexes & Constraints                              | Purpose                                            |
+| -------------------- | ------------------------------------ | ------------------------------------------------------ | -------------------------------------------------- |
+| `devices`            | `device_id` (`TEXT`)                 | —                                                      | Device categories & `common_symptoms` (`JSONB`)    |
+| `diagnostic_rules`   | `(device_id, rule_id)`               | `REFERENCES devices(device_id) ON DELETE CASCADE`      | Clinical questions, dangerous flags & possible issues |
+| `repair_data`        | `(device_id, issue_id)`              | —                                                      | Benchmarked repair/replacement cost & usability data |
+| `providers`          | `provider_id` (`TEXT`)               | `idx_providers_city` on `LOWER(city)`                  | Baseline local repair workshops                    |
+| `diagnosis_sessions` | `session_id` (`TEXT`)                | `idx_sessions_user` on `(user_id, created_at DESC)`    | In-progress & completed diagnosis session state    |
+| `repair_history`     | `id` (`SERIAL`)                      | `UNIQUE (user_id, session_id)`, `idx_history_user`     | User-saved diagnostic summaries                    |
+| `cache_entries`      | `cache_key` (`TEXT`)                 | `idx_cache_expiry` on `(expires_at)`                   | TTL cache for SerpApi market prices & place queries|
+| `user_profiles`      | `user_id` (`TEXT`)                   | `idx_user_profiles_email` on `LOWER(email)`            | Authenticated user name, email & phone number      |
 
-| Table | Primary Key | Purpose |
-|---|---|---|
-| `devices` | `device_id` | Supported device categories & common symptom codes |
-| `diagnostic_rules` | `(device_id, rule_id)` | Structured diagnostic questionnaires, safety flags & candidate issues |
-| `repair_data` | `(device_id, issue_id)` | Parts availability, complexity, cost benchmarks & remaining usability |
-| `providers` | `provider_id` | Local repair service providers & contact metadata |
-| `diagnosis_sessions` | `session_id` | Active and completed user/guest diagnostic sessions |
-| `repair_history` | `id` (`UNIQUE (user_id, session_id)`) | Saved diagnostic outcomes and verdicts |
-| `cache_entries` | `cache_key` | TTL-indexed JSON response cache for external API lookups |
-| `user_profiles` | `user_id` | Authenticated user metadata & notification `phone_number` |
+## 2. Core Access Patterns
 
----
+| # | Access Pattern | Implementation |
+| --- | --- | --- |
+| 1 | List all supported devices | `SELECT * FROM devices ORDER BY name` |
+| 2 | Fetch rules for a device | `SELECT * FROM diagnostic_rules WHERE device_id = $1` |
+| 3 | Lookup repair benchmark | `SELECT * FROM repair_data WHERE device_id = $1 AND issue_id = $2` |
+| 4 | Save/update diagnosis session | `INSERT ... ON CONFLICT (session_id) DO UPDATE` on `diagnosis_sessions` |
+| 5 | List user repair history | `SELECT * FROM repair_history WHERE user_id = $1 ORDER BY saved_at DESC` |
+| 6 | Lookup user profile & phone | `SELECT * FROM user_profiles WHERE user_id = $1` |
+| 7 | Query baseline providers by city | `SELECT * FROM providers WHERE LOWER(city) = LOWER($1)` |
+| 8 | Cache market prices / places | `SELECT payload FROM cache_entries WHERE cache_key = $1 AND expires_at > NOW()` |
 
-## 2. Indexes & Constraints
+## 3. Relationships
 
-- **`diagnostic_rules.device_id`** references `devices(device_id) ON DELETE CASCADE`.
-- **`idx_providers_city`** on `providers (LOWER(city))` for case-insensitive city lookup.
-- **`idx_sessions_user`** on `diagnosis_sessions (user_id, created_at DESC)` for fast user/guest history lookup.
-- **`idx_history_user`** on `repair_history (user_id, saved_at DESC)` with `UNIQUE (user_id, session_id)` to prevent duplicate saves.
-- **`idx_cache_expiry`** on `cache_entries (expires_at)` for cache invalidation.
-
----
-
-## 3. Core Column Reference
-
-### `devices`
-- `device_id TEXT PRIMARY KEY` (e.g., `laptop`, `smartphone`, `headphones`)
-- `name TEXT NOT NULL`
-- `icon TEXT NOT NULL DEFAULT 'smartphone'`
-- `common_symptoms JSONB NOT NULL DEFAULT '[]'`
-
-### `diagnostic_rules`
-- `rule_id TEXT NOT NULL`, `device_id TEXT NOT NULL`
-- `symptom_label TEXT NOT NULL`
-- `questions JSONB NOT NULL DEFAULT '[]'`
-- `dangerous_flags JSONB NOT NULL DEFAULT '[]'`
-- `possible_issues JSONB NOT NULL DEFAULT '[]'`
-
-### `repair_data`
-- `device_id TEXT NOT NULL`, `issue_id TEXT NOT NULL`, `issue_label TEXT NOT NULL`
-- `is_demo_data BOOLEAN NOT NULL DEFAULT FALSE`
-- `parts_availability TEXT NOT NULL`, `repair_complexity TEXT NOT NULL`
-- `repair_cost_min_inr INTEGER`, `repair_cost_max_inr INTEGER`
-- `replacement_cost_min_inr INTEGER`, `replacement_cost_max_inr INTEGER`
-- `expected_repair_time_days INTEGER DEFAULT 2`
-- `expected_remaining_usability_years NUMERIC(4,2) DEFAULT 2.5`
-
-### `providers`
-- `provider_id TEXT PRIMARY KEY`, `name TEXT NOT NULL`, `city TEXT NOT NULL`
-- `rating NUMERIC(3,2) DEFAULT 4.5`, `categories JSONB DEFAULT '[]'`
-- `contact TEXT NOT NULL`, `phone TEXT`, `address TEXT`, `type TEXT`, `timing TEXT`, `maps_url TEXT`
-- `verified BOOLEAN NOT NULL DEFAULT TRUE`
-
-### `diagnosis_sessions`
-- `session_id TEXT PRIMARY KEY`, `user_id TEXT NOT NULL`, `device_id TEXT NOT NULL`, `rule_id TEXT`
-- `problem_text TEXT NOT NULL`, `intake_data JSONB`, `answers JSONB DEFAULT '{}'`
-- `generated_questions JSONB DEFAULT '[]'`, `total_questions_asked INTEGER DEFAULT 0`
-- `used_fallback_questions BOOLEAN DEFAULT FALSE`
-- `status TEXT NOT NULL DEFAULT 'IN_PROGRESS'`, `result JSONB`
-- `created_at TIMESTAMPTZ`, `updated_at TIMESTAMPTZ`
-
-### `repair_history`
-- `id SERIAL PRIMARY KEY`, `user_id TEXT NOT NULL`, `session_id TEXT NOT NULL`
-- `device_id TEXT NOT NULL`, `issue_id TEXT NOT NULL`, `problem_text TEXT NOT NULL`
-- `score INTEGER`, `decision TEXT`, `saved_at TIMESTAMPTZ DEFAULT NOW()`
-
-### `user_profiles`
-- `user_id TEXT PRIMARY KEY`, `email TEXT`, `full_name TEXT`, `phone_number TEXT`
-
----
-
-## 4. Seeding & Migrations
-
-Run the schema and seed script via:
-
-```bash
-npm run db:seed
-```
-
-The seed script ([`backend/src/scripts/seedPostgres.ts`](file:///c:/Users/Asus/Desktop/BACK2LIFE/backend/src/scripts/seedPostgres.ts)) applies [`backend/src/db/schema.sql`](file:///c:/Users/Asus/Desktop/BACK2LIFE/backend/src/db/schema.sql) and inserts baseline device catalogs, diagnostic rules, repair benchmarks, and provider records idempotently.
+- `diagnostic_rules` references `devices(device_id)` with `ON DELETE CASCADE`.
+- `diagnosis_sessions` stores the complete `intake_data`, `answers`, `generated_questions`, and `result` JSONB payloads keyed by `session_id` and `user_id` (Firebase UID or guest ID).
+- `repair_history` stores saved verdict snapshots scoped by `user_id` with uniqueness enforced per `(user_id, session_id)`.
+- `user_profiles` stores optional `full_name`, `email`, and `phone_number` (verified or manually supplied) for notification autofill across the app.

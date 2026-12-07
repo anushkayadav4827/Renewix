@@ -2,57 +2,68 @@
 
 ## 1. Technology Stack
 
-- **Frontend:** React 18, TypeScript 5.4, Vite 5, Tailwind CSS v3, Firebase JS SDK v11 (`firebase/auth`)
-- **Backend:** Node.js 20, TypeScript, Express 5 (`backend/src/server.ts`)
-- **Database:** PostgreSQL (`pg` pool via `DATABASE_URL` + built-in in-memory dev fallback)
-- **Authentication:** Firebase Authentication (Email/Password, Phone SMS OTP via invisible `RecaptchaVerifier`, Google OAuth) + Google x509 token verification in `backend/src/lib/firebaseVerify.ts` + optional Guest Mode (`X-Guest-Id`)
-- **AI Vision & Reasoning:** Groq (`qwen/qwen3.8-27b` Vision + `openai/gpt-oss-120b` arbitration) with Gemini Vision fallback
-- **Maps & Market Data:** OpenStreetMap (`nominatim` zoom 18 + `overpass` mirrors), SerpApi (`google_maps` & `google_shopping`), optional Google Places API
-- **Hosting:** Firebase Hosting (`renewix-8a159.web.app`) for frontend SPA; Render (`render.yaml`) for Express API & managed PostgreSQL
+- **Frontend:** React 18 + TypeScript + Vite, Tailwind CSS
+- **Backend:** Node.js 20 + TypeScript, Express.js 5 (`backend/src/server.ts`)
+- **Database:** PostgreSQL via `pg` (`backend/src/lib/db.ts`, with automatic in-memory fallback when `DATABASE_URL` is unset)
+- **AI & Vision:** Groq SDK (`openai/gpt-oss-120b` + vision models) & Gemini Vision API (strictly proxied server-side)
+- **Maps & Market Data:** OpenStreetMap (Nominatim & Overpass), SerpApi (Google Shopping & Google Maps), Google Places Text Search API
+- **CDN / Hosting:** Firebase Hosting (`renewix-8a159.web.app`)
+- **Auth:** Firebase Authentication (**Email/Password**, **Phone SMS OTP**, **Google Sign-In**) + Optional Guest Mode
+- **Backend Hosting:** Render Blueprint (`render.yaml` — `renewix-api` + `renewix-postgres`)
 
 ## 2. Frontend Architecture
 
-- React SPA using Hash/Browser routing across Auth, Landing, Device Diagnostics, Vision Inspection, Verdict & Comparison, Provider Network, Replacement Deals, Profile Settings, and Admin Dashboard.
-- Global session & identity helpers manage Firebase ID tokens or scoped `X-Guest-Id` headers cleanly without blocking anonymous users.
-- Zero `VITE_*` secrets exist anywhere in client source or compiled bundles; Firebase web config resolves dynamically via `/__/firebase/init.json` on Firebase Hosting or `GET /auth/config` locally.
-- Strict Login enforcement (`frontend/src/lib/firebaseAuth.ts` & `frontend/src/pages/Auth.tsx`): checks `getAdditionalUserInfo(cred)?.isNewUser` on Google & Phone OTP logins so unregistered accounts cannot bypass Sign Up. Includes password visibility (`Eye`/`EyeOff`) toggles and phone number E.164 normalization.
+- Vite SPA using React Router (`HashRouter`) for `/` (Home), `/auth`, `/intake`, `/triage`, `/verdict`, `/providers`, and `/dashboard`.
+- Zero client-side secrets: no `VITE_` API credentials anywhere in `frontend/`; Firebase runtime configuration loads from `/__/firebase/init.json` on Firebase Hosting or `GET /auth/config` locally.
+- Auth UI supports **Email & Password** (with Show/Hide password eye toggles), **Phone Number + SMS OTP** (`RecaptchaVerifier`), and **Google Sign-In**, while keeping login strictly optional ("Continue Without Login").
 
 ## 3. Backend Architecture
 
-Express 5 HTTP application (`backend/src/server.ts`) routing modular handlers:
-- `GET /health`
-- `GET /auth/config`
-- `GET /auth/profile`, `POST /auth/profile`
-- `GET /devices`, `GET /devices/:deviceId`
-- `GET /providers` (`device`, `city`, `lat`, `lng`, `brand`)
-- `POST /diagnosis/start`, `POST /diagnosis/analyze`, `POST /diagnosis/market-verdict`, `GET /diagnosis/:id`
-- `POST /repair-history`, `GET /repair-history`
-- `POST /vision/inspect`, `POST /vision/detect-specs`, `POST /vision/inspect-damage`
+Express 5 TypeScript server (`backend/src/server.ts`) organizing domain logic cleanly under `backend/src/lib/`:
 
-Deterministic domain logic resides in `backend/src/lib/dangerousSymptomCheck.ts`, `backend/src/lib/repairabilityEngine.ts`, and `backend/src/lib/repairVsReplaceEngine.ts`.
+- `db.ts`: PostgreSQL connection pool + schema initialization + pre-seeded in-memory dev fallback
+- `firebaseVerify.ts`: RS256 JWKS verification of Firebase ID tokens (no heavy Admin SDK credential files needed)
+- `repairabilityEngine.ts` & `repairVsReplaceEngine.ts`: Deterministic scoring (`0–100`) and financial verdict math
+- `groqClient.ts` & `visionService.ts`: Hardware image inspection & diagnostic arbitrage
+- `marketLookup.ts` & `placesLookup.ts`: SerpApi pricing, OpenStreetMap geocoding, Overpass & Google Places local workshop discovery
 
-## 4. Database
+## 4. Service Summary
 
-PostgreSQL relational schema (`backend/src/db/schema.sql`) with 8 tables:
-`devices`, `diagnostic_rules`, `repair_data`, `providers`, `diagnosis_sessions`, `repair_history`, `cache_entries`, `user_profiles`.
-See [`schema.md`](./schema.md) for columns, keys, and indexes.
+| Component | Role |
+| --- | --- |
+| Firebase Hosting | Global HTTPS CDN for the Vite SPA + `/__/firebase/init.json` |
+| Firebase Auth | Email/Password, SMS Phone OTP, and Google Sign-In identity provider |
+| Express.js 5 API | REST entry point, Zod input validation, and server-side API key isolation |
+| PostgreSQL (`pg`) | Relational persistence across 8 tables (`user_profiles`, `repair_history`, etc.) |
+| Groq & Gemini APIs | Vision spec/damage detection and structured diagnostic reasoning |
+| OpenStreetMap + SerpApi | Live marketplace price verification and exact GPS local workshop lookup |
 
-## 5. AI Integration & Safety Boundaries
+## 5. API Architecture
 
-- **Dangerous Symptom Guard:** Runs before any LLM call; immediately flags smoke, sparks, burning smell, or swollen battery conditions.
-- **Vision & Classification:** Proxy endpoints call Groq Vision / Gemini server-side so API keys stay off the client.
-- **Deterministic Pricing & Scoring:** Final repairability scores and repair-vs-replace verdicts are always computed deterministically from verified `repair_data` benchmarks and pricing rules—never invented by an LLM.
+REST JSON over HTTPS. Core routes: `/health`, `/auth/config`, `/auth/profile`, `/devices`, `/devices/:deviceId`, `/diagnosis/start`, `/diagnosis/analyze`, `/diagnosis/market-verdict`, `/diagnosis/:sessionId`, `/repair-history`, `/providers`, and `/vision/*`.
 
-## 6. Security & Privacy
+## 6. Database
 
-- All third-party credentials (`GROQ_API_KEY`, `GEMINI_API_KEY`, `SERPAPI_KEY`, `GOOGLE_PLACE_API`, `DATABASE_URL`) are strictly server-side.
-- Bearer Firebase ID tokens are verified against Google's public x509 certificate list (`firebaseVerify.ts`).
-- Guest users are isolated by client UUID (`X-Guest-Id`); no mandatory sign-in wall blocks site usage.
-- Saved user phone numbers in `user_profiles` auto-populate notification alerts (`ReplacementDeals.tsx`) and repair bookings (`ProviderNetwork.tsx`).
+Relational PostgreSQL schema (`backend/src/db/schema.sql`) storing devices, diagnostic rules, repair benchmarks, providers, triage sessions, saved history, API response cache (`cache_entries`), and `user_profiles`. Full definitions in [`schema.md`](./schema.md).
 
-## 7. Build, Testing & Deployment
+## 7. Security & Secret Isolation
 
-- `npm run build` compiles backend TypeScript (`backend/dist`) and frontend Vite bundle (`frontend/dist`).
-- `npm run test:unit` runs unit tests covering deterministic scoring and decision engines.
-- `firebase deploy --only hosting --project renewix-8a159` publishes the static SPA.
-- `render.yaml` deploys the `renewix-api` service and `renewix-postgres` database on Render.
+- All sensitive keys (`GROQ_API_KEY`, `GEMINI_API_KEY`, `SERPAPI_KEY`, `GOOGLE_PLACE_API`, `DATABASE_URL`) reside exclusively in `backend/.env` / server environment variables.
+- Input payloads are validated with `zod` before reaching database queries or external APIs.
+- Authenticated routes verify Firebase RS256 ID tokens while leaving core diagnostic and provider routes open for guest access.
+
+## 8. Authentication & Authorization
+
+- **Optional Guest Mode:** Anonymous/guest sessions can complete triage, view verdicts, and browse local shops without signing in.
+- **Strict Sign-Up Enforcement:** Both **Google Sign-In** and **Phone OTP** reject unregistered accounts when triggered on the Login tab (`auth/account-not-registered`), directing first-time users to Sign Up first before logging in.
+- **Phone Autofill:** Signed-in users sync `phone_number` into `user_profiles` so notifications and provider bookings auto-populate seamlessly.
+
+## 9. Deployment Strategy
+
+- **Frontend:** `npm run build` in `frontend/` followed by `firebase deploy --only hosting --project renewix-8a159`.
+- **Backend + PostgreSQL:** Provisioned via `render.yaml` (`renewix-api` Node web service + free-tier `renewix-postgres`).
+
+## 10. Testing Strategy
+
+- `npm run build`: TypeScript + Vite production build verification across both workspaces.
+- `npm run test:unit`: Deterministic unit tests (`backend/dist/tests/engines.test.js`) covering safety gates, Repairability Score math, and Repair-vs-Replace verdicts.

@@ -1,32 +1,48 @@
 # memory.md — Renewix
 
-(Application state, persistence, AI data boundaries, and privacy model.)
+(This document describes application **state and context management** across the frontend, Express backend, and PostgreSQL persistence layer.)
 
-## 1. Frontend & Auth State
+## 1. Frontend State
 
-- Diagnostic flow state holds the active `sessionId`, selected device, symptom intake data, user answers, and verdict payload.
-- **Guest Mode:** A scoped UUID (`X-Guest-Id`) persists in `localStorage` so users can run full diagnostics and view history without logging in.
-- **Authenticated Mode (Firebase Auth):** Users signing up or logging in via Email/Password, Phone SMS OTP, or Google receive a Firebase ID token sent in `Authorization: Bearer <token>`.
-- **Zero Client Secrets:** No `VITE_*` API keys, database URLs, or third-party AI credentials are ever stored or bundled client-side. Firebase public web config is fetched from `/__/firebase/init.json` on Hosting or `/auth/config` locally.
+- React state and route state hold the active `sessionId`, selected device, problem description, intake specs, in-progress answers, and verdict payload.
+- `localStorage`: stores the guest `sessionId`, cached user profile/phone details (for instant notification autofill), and guest repair history fallback when offline or unauthenticated.
+- Zero secrets, API keys, or cloud credentials are stored client-side.
 
-## 2. Database Persistence (PostgreSQL)
+## 2. Diagnostic Session State
 
-Stored via `pg` in PostgreSQL (`backend/src/db/schema.sql`) with in-memory fallback for zero-config local dev:
-- `diagnosis_sessions`: stores active/completed diagnostic sessions (`IN_PROGRESS` → `COMPLETE`) keyed by `session_id` and `user_id` (`uid` or guest ID).
-- `repair_history`: saves completed outcomes per `user_id` (`UNIQUE (user_id, session_id)`).
-- `user_profiles`: stores `user_id`, `email`, `full_name`, and `phone_number` (auto-fetched for SMS/WhatsApp price-drop alerts and repair slot bookings).
-- `devices`, `diagnostic_rules`, `repair_data`, `providers`: catalog, rules, benchmarks, and service centers.
-- `cache_entries`: short-lived external API lookup cache (`expires_at`).
+- Created server-side by `POST /diagnosis/start` (`diagnosis_sessions` table, status `IN_PROGRESS`).
+- Updated by `POST /diagnosis/analyze` to status `COMPLETE` with the final score and comparison payload attached.
+- Sessions are lightweight triage records keyed by `session_id` and `user_id` (authenticated Firebase UID or guest ID).
 
-## 3. AI Data Boundaries
+## 3. Backend State
 
-Backend AI endpoints (`/diagnosis/analyze`, `/diagnosis/market-verdict`, `/vision/*`) receive only what is strictly needed for inspection or reasoning:
-- Selected device category, problem description, structured answers, or the uploaded inspection image.
-- **Never sent to AI models:** Passwords, Firebase tokens, phone numbers, user PII, or database connection details.
-- Deterministic pricing and repairability scores are always computed in backend TypeScript engines (`repairabilityEngine.ts`, `repairVsReplaceEngine.ts`) from `repair_data`, never hallucinated by LLMs.
+The Express 5 backend (`backend/src/server.ts`) stores durable state in PostgreSQL (`pg`) when `DATABASE_URL` is configured, and falls back seamlessly to a pre-seeded in-memory store for local zero-config development.
 
-## 4. Privacy & Access Control
+## 4. PostgreSQL Persistence
 
-- **Login Optional:** No mandatory sign-in blocks accessing diagnostics or nearby repair shops.
-- **Strict Login Check:** Clicking Google Sign-In or Phone OTP on the Login tab rejects brand-new accounts (`isNewUser`) and prompts users to Sign Up first.
-- **Session Isolation:** Each user/guest can read only sessions and history matching their verified `user_id` or `X-Guest-Id`.
+- `diagnosis_sessions`: triage attempts and computed verdicts.
+- `repair_history`: saved diagnostic reports scoped by `user_id` (`UNIQUE (user_id, session_id)`).
+- `user_profiles`: synced `full_name`, `email`, and `phone_number` for alert/booking autofill.
+- `cache_entries`: short-lived TTL cache for SerpApi market pricing & Google Places queries (`expires_at`).
+- `devices`, `diagnostic_rules`, `repair_data`, `providers`: seeded reference tables.
+
+## 5. What Information Is Sent to AI (Groq / Gemini)
+
+Only the minimal technical context required per call:
+- Device category / detected hardware model & age band
+- User symptom text + structured triage answers
+- Uploaded device photo (only when user explicitly triggers `/vision/detect-specs` or `/vision/inspect-damage`)
+
+## 6. What Should NOT Be Sent to AI
+
+- No `user_id`, Firebase tokens, email addresses, or phone numbers (PII).
+- No fabricated or unverified repair shop data (shop lookup runs separately via OpenStreetMap / SerpApi / Google Places).
+
+## 7. Session Handling
+
+Each diagnosis step is self-contained (`POST /diagnosis/start` -> `POST /diagnosis/analyze` -> `POST /diagnosis/market-verdict`), keeping prompts focused and deterministic engines in full control of financial math and repairability scoring.
+
+## 8. Privacy Considerations
+
+- **Login is optional**: users can complete triage, price comparison, and local shop lookup in Guest mode without signing up.
+- When users sign in via **Firebase Authentication** (Email/Password, Phone SMS OTP, or Google), verified tokens authenticate requests to `/auth/profile`, `/repair-history`, and personalized sessions via RS256 JWKS verification (`firebaseVerify.ts`).
