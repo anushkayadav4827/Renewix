@@ -9,14 +9,15 @@ import {
   Save,
   Check,
 } from 'lucide-react';
-import { getCurrentFirebaseUser, signOutFirebase } from '../lib/firebaseAuth';
+import { fetchUserProfile, saveUserProfile, signOutFirebase } from '../lib/firebaseAuth';
 
 export default function ProfileSettings() {
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState<'profile' | 'devices' | 'notifications' | 'security'>('profile');
+  const [userUid, setUserUid] = useState<string | undefined>(undefined);
   const [userEmail, setUserEmail] = useState('');
-  const [fullName, setFullName] = useState('Renewix Member');
-  const [phone, setPhone] = useState('+91 98450 12345');
+  const [fullName, setFullName] = useState('');
+  const [phone, setPhone] = useState('');
   const [savedSuccess, setSavedSuccess] = useState(false);
 
   // Notification toggles
@@ -25,18 +26,28 @@ export default function ProfileSettings() {
   const [notifySafetyAlerts, setNotifySafetyAlerts] = useState(true);
 
   useEffect(() => {
-    getCurrentFirebaseUser()
-      .then((u) => {
-        setUserEmail(u?.email || u?.displayName || 'member@renewix.tech');
-        if (u?.displayName) setFullName(u.displayName);
+    fetchUserProfile()
+      .then((profile) => {
+        if (profile) {
+          setUserUid(profile.uid);
+          setUserEmail(profile.email || '');
+          setFullName(profile.fullName || '');
+          setPhone(profile.phoneNumber || '');
+        }
       })
       .catch(() => {
-        setUserEmail('member@renewix.tech');
+        // ignore
       });
   }, []);
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    await saveUserProfile({
+      uid: userUid,
+      email: userEmail || undefined,
+      fullName: fullName.trim() || undefined,
+      phoneNumber: phone.trim() || undefined,
+    });
     setSavedSuccess(true);
     setTimeout(() => setSavedSuccess(false), 2500);
   };

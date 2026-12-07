@@ -92,3 +92,13 @@ CREATE TABLE IF NOT EXISTS cache_entries (
 );
 
 CREATE INDEX IF NOT EXISTS idx_cache_expiry ON cache_entries (expires_at);
+
+CREATE TABLE IF NOT EXISTS user_profiles (
+  user_id TEXT PRIMARY KEY,
+  email TEXT,
+  full_name TEXT,
+  phone_number TEXT,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_profiles_email ON user_profiles (LOWER(email));

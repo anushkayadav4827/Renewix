@@ -21,6 +21,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
+import { fetchUserProfile, getCachedUserProfile } from '../lib/firebaseAuth';
 
 interface MarketplaceOption {
   platform: string;
@@ -70,6 +71,21 @@ export default function ReplacementDeals() {
     } catch {
       // ignore
     }
+
+    // Auto-fetch signed-in user's phone number (or email) for Price Drop notifications
+    const cached = getCachedUserProfile();
+    if (cached?.phoneNumber || cached?.email) {
+      setAlertContact((prev) => prev || cached.phoneNumber || cached.email || '');
+    }
+    fetchUserProfile()
+      .then((profile) => {
+        if (profile?.phoneNumber || profile?.email) {
+          setAlertContact((prev) => prev || profile.phoneNumber || profile.email || '');
+        }
+      })
+      .catch(() => {
+        // user can manually type if not logged in
+      });
   }, []);
 
   const deviceBrand = intakeData.brand || 'Your';

@@ -76,6 +76,14 @@ export interface HistoryRecord {
   savedAt: string;
 }
 
+export interface UserProfileRecord {
+  userId: string;
+  email?: string;
+  fullName?: string;
+  phoneNumber?: string;
+  updatedAt: string;
+}
+
 // ─── Seed File Loader ──────────────────────────────────────────────────────────
 
 function resolveSeedDir(): string {
@@ -116,6 +124,7 @@ const memProviders: ProviderRecord[] = [];
 const memSessions = new Map<string, SessionRecord>();
 const memHistory = new Map<string, HistoryRecord[]>();
 const memCache = new Map<string, { payload: any; expiresAt: number }>();
+const memProfiles = new Map<string, UserProfileRecord>();
 
 function loadInMemorySeeds() {
   if (memDevices.size > 0) return;
@@ -614,4 +623,70 @@ export async function setCache(key: string, payload: unknown, ttlSeconds: number
      ON CONFLICT (cache_key) DO UPDATE SET payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at`,
     [key, JSON.stringify(payload), String(ttlSeconds)]
   );
+}
+
+export async function upsertUserProfile(profile: {
+  userId: string;
+  email?: string;
+  fullName?: string;
+  phoneNumber?: string;
+}): Promise<UserProfileRecord> {
+  await initDatabase();
+  const updatedAt = new Date().toISOString();
+  if (!usePostgres || !pool) {
+    const existing = memProfiles.get(profile.userId);
+    const merged: UserProfileRecord = {
+      userId: profile.userId,
+      email: profile.email ?? existing?.email,
+      fullName: profile.fullName ?? existing?.fullName,
+      phoneNumber: profile.phoneNumber ?? existing?.phoneNumber,
+      updatedAt,
+    };
+    memProfiles.set(profile.userId, merged);
+    if (merged.email) memProfiles.set(`EMAIL#${merged.email.toLowerCase()}`, merged);
+    return merged;
+  }
+
+  const res = await pool.query(
+    `INSERT INTO user_profiles (user_id, email, full_name, phone_number, updated_at)
+     VALUES ($1, $2, $3, $4, NOW())
+     ON CONFLICT (user_id) DO UPDATE SET
+       email = COALESCE(EXCLUDED.email, user_profiles.email),
+       full_name = COALESCE(EXCLUDED.full_name, user_profiles.full_name),
+       phone_number = COALESCE(EXCLUDED.phone_number, user_profiles.phone_number),
+       updated_at = NOW()
+     RETURNING user_id, email, full_name, phone_number, updated_at`,
+    [profile.userId, profile.email || null, profile.fullName || null, profile.phoneNumber || null]
+  );
+  const r = res.rows[0];
+  return {
+    userId: r.user_id,
+    email: r.email || undefined,
+    fullName: r.full_name || undefined,
+    phoneNumber: r.phone_number || undefined,
+    updatedAt: r.updated_at instanceof Date ? r.updated_at.toISOString() : String(r.updated_at),
+  };
+}
+
+export async function getUserProfile(userId: string, email?: string): Promise<UserProfileRecord | null> {
+  await initDatabase();
+  if (!usePostgres || !pool) {
+    return memProfiles.get(userId) || (email ? memProfiles.get(`EMAIL#${email.toLowerCase()}`) : undefined) || null;
+  }
+  const res = await pool.query(
+    `SELECT user_id, email, full_name, phone_number, updated_at
+     FROM user_profiles
+     WHERE user_id = $1 OR ($2::text IS NOT NULL AND LOWER(email) = LOWER($2))
+     LIMIT 1`,
+    [userId, email || null]
+  );
+  if (res.rows.length === 0) return null;
+  const r = res.rows[0];
+  return {
+    userId: r.user_id,
+    email: r.email || undefined,
+    fullName: r.full_name || undefined,
+    phoneNumber: r.phone_number || undefined,
+    updatedAt: r.updated_at instanceof Date ? r.updated_at.toISOString() : String(r.updated_at),
+  };
 }

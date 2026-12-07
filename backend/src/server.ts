@@ -7,7 +7,8 @@ dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 
 import express from 'express';
 import cors from 'cors';
-import { initDatabase } from './lib/db';
+import { initDatabase, upsertUserProfile, getUserProfile } from './lib/db';
+import { resolveRequestUserId } from './lib/firebaseVerify';
 import { HttpRequest, HttpResponse } from './lib/responses';
 import { handler as listDevices } from './handlers/listDevices';
 import { handler as getDevice } from './handlers/getDevice';
@@ -84,6 +85,34 @@ app.get('/auth/config', (_req, res) => {
     messagingSenderId: process.env.FIREBASE_MESSAGING_SENDER_ID || '696320216658',
     appId: process.env.FIREBASE_APP_ID || '1:696320216658:web:8bc679db1056866284198b',
   });
+});
+
+// User Profile & Notification Phone Persistence (PostgreSQL)
+app.get('/auth/profile', async (req, res) => {
+  try {
+    const userId = await resolveRequestUserId(req.headers);
+    const email = typeof req.query.email === 'string' ? req.query.email : undefined;
+    const profile = await getUserProfile(userId, email);
+    res.json({ success: true, data: { profile } });
+  } catch (err) {
+    res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Invalid token' } });
+  }
+});
+
+app.post('/auth/profile', async (req, res) => {
+  try {
+    const userId = await resolveRequestUserId(req.headers);
+    const { email, fullName, phoneNumber } = req.body || {};
+    const saved = await upsertUserProfile({
+      userId,
+      email: typeof email === 'string' ? email.trim() : undefined,
+      fullName: typeof fullName === 'string' ? fullName.trim() : undefined,
+      phoneNumber: typeof phoneNumber === 'string' ? phoneNumber.trim() : undefined,
+    });
+    res.json({ success: true, data: { profile: saved } });
+  } catch (err) {
+    res.status(400).json({ success: false, error: { code: 'PROFILE_ERROR', message: 'Failed to save user profile' } });
+  }
 });
 
 // Core Diagnostic & Marketplace Routes

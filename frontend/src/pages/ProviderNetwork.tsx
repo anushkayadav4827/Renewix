@@ -18,6 +18,7 @@ import {
   Filter,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { fetchUserProfile, getCachedUserProfile } from '../lib/firebaseAuth';
 
 const POPULAR_CITIES = [
   'Bengaluru',
@@ -263,18 +264,32 @@ export default function ProviderNetwork() {
     });
   }, [providers, searchQuery, activeFilter]);
 
-  // Open booking modal
-  const handleOpenBooking = (provider: any) => {
+  // Open booking modal (auto-fetches logged-in phone/name if available, else editable)
+  const handleOpenBooking = async (provider: any) => {
+    const cached = getCachedUserProfile();
     setBooking({
       isOpen: true,
       provider,
       selectedDate: new Date(Date.now() + 86400000).toISOString().split('T')[0],
       selectedSlot: '11:00 AM - 01:00 PM',
-      customerName: '',
-      customerPhone: '',
+      customerName: cached?.fullName || '',
+      customerPhone: cached?.phoneNumber || '',
       isConfirmed: false,
-      tokenNumber: `B2L-${Math.floor(1000 + Math.random() * 9000)}`,
+      tokenNumber: `RNX-${Math.floor(1000 + Math.random() * 9000)}`,
     });
+
+    try {
+      const profile = await fetchUserProfile();
+      if (profile) {
+        setBooking((prev) => ({
+          ...prev,
+          customerName: prev.customerName || profile.fullName || '',
+          customerPhone: prev.customerPhone || profile.phoneNumber || '',
+        }));
+      }
+    } catch {
+      // manual input allowed
+    }
   };
 
   const handleConfirmBooking = (e: React.FormEvent) => {
