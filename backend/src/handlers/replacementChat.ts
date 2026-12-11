@@ -42,24 +42,33 @@ const RecommendationsPayloadSchema = z.object({
 
 const ChatMessageSchema = z.object({
   role: z.enum(['user', 'assistant']),
-  content: z.string().min(1).max(2000),
+  content: z.string().min(1).max(16000),
 });
 
 const RequestSchema = z.object({
   action: z.enum(['recommend', 'chat']).default('chat'),
-  deviceId: z.string().optional(),
-  brand: z.string().optional(),
-  model: z.string().optional(),
-  currentPriceINR: z.number().nonnegative().optional(),
-  repairCostINR: z.number().nonnegative().optional(),
-  exchangeValueINR: z.number().nonnegative().optional(),
-  issueLabel: z.string().optional(),
-  score: z.number().optional(),
-  comparison: z.string().optional(),
-  focusPreference: z.string().optional(),
-  messages: z.array(ChatMessageSchema).optional(),
-  currentOptions: z.array(z.any()).optional(),
+  deviceId: z.string().nullish(),
+  brand: z.string().nullish(),
+  model: z.string().nullish(),
+  currentPriceINR: z.number().nonnegative().nullish(),
+  repairCostINR: z.number().nonnegative().nullish(),
+  exchangeValueINR: z.number().nonnegative().nullish(),
+  issueLabel: z.string().nullish(),
+  score: z.number().nullish(),
+  comparison: z.string().nullish(),
+  focusPreference: z.string().nullish(),
+  messages: z.array(ChatMessageSchema).nullish(),
+  currentOptions: z.array(z.any()).nullish(),
 });
+
+function formatDeviceName(brand?: string | null, model?: string | null, deviceId?: string | null): string {
+  const b = (brand || '').trim();
+  const m = (model || '').trim();
+  if ((!b || b.toLowerCase() === 'your') && (!m || m.toLowerCase() === 'device')) {
+    return `your ${(deviceId || 'smartphone').toLowerCase()}`;
+  }
+  return `${b} ${m}`.trim();
+}
 
 function buildStoreLinks(name: string) {
   const q = encodeURIComponent(name);
@@ -71,7 +80,7 @@ function buildStoreLinks(name: string) {
 
 function getDefaultBasePrice(deviceId: string): number {
   const map: Record<string, number> = {
-    smartphone: 26999,
+    smartphone: 27999,
     laptop: 54999,
     tablet: 29999,
     headphones: 4999,
@@ -79,19 +88,36 @@ function getDefaultBasePrice(deviceId: string): number {
     television: 34999,
     camera: 49999,
   };
-  return map[deviceId.toLowerCase()] || 26999;
+  return map[deviceId.toLowerCase()] || 27999;
+}
+
+function extractRequestedBudgetINR(text: string): number | null {
+  const normalized = text.toLowerCase().replace(/,/g, '');
+  // Match patterns like "50k", "50 k", "50 thousand", "50 thousnad", "around 50000", "₹45000"
+  const kMatch = normalized.match(/(\d+(?:\.\d+)?)\s*(?:k|thousand|thousnad|thousnd|grand)\b/);
+  if (kMatch) {
+    const val = parseFloat(kMatch[1]);
+    if (!Number.isNaN(val) && val > 0 && val < 500) {
+      return Math.round(val * 1000);
+    }
+  }
+  const numMatch = normalized.match(/(?:rs\.?|inr|₹|under|around|budget|range|for|at)\s*(\d{4,6})\b/);
+  if (numMatch) {
+    const val = parseInt(numMatch[1], 10);
+    if (!Number.isNaN(val) && val >= 5000) return val;
+  }
+  return null;
 }
 
 function getFallbackRecommendations(
   deviceId: string,
-  brand: string,
-  model: string,
+  deviceLabel: string,
   basePrice: number,
   exchangeValue: number,
   focus: string
 ): { introMessage: string; options: ReplacementOption[] } {
   const id = deviceId.toLowerCase();
-  const focusNote = focus && focus !== 'balanced' ? ` tuned for ${focus}` : '';
+  const focusNote = focus && focus !== 'balanced' ? ` tuned for ${focus.replace('_', ' ')}` : '';
 
   const buildOption = (
     tier: PriceTier,
@@ -116,21 +142,21 @@ function getFallbackRecommendations(
   });
 
   if (id === 'laptop') {
-    const belowPrice = Math.max(29990, Math.round((basePrice * 0.75) / 500) * 500);
-    const samePrice = Math.max(39990, Math.round(basePrice / 500) * 500);
-    const abovePrice = Math.max(54990, Math.round((basePrice * 1.32) / 500) * 500);
+    const belowPrice = Math.max(32990, Math.round((basePrice * 0.75) / 500) * 500);
+    const samePrice = Math.max(44990, Math.round(basePrice / 500) * 500);
+    const abovePrice = Math.max(64990, Math.round((basePrice * 1.32) / 500) * 500);
     return {
-      introMessage: `Here are 3 curated laptop alternatives compared to your ${brand} ${model} (~₹${basePrice.toLocaleString()})${focusNote}, sorted below, within, and above your current price bracket:`,
+      introMessage: `Here are 3 current laptop picks compared to ${deviceLabel} (~₹${basePrice.toLocaleString()})${focusNote}, sorted below, within, and above your current price bracket:`,
       options: [
         buildOption(
           'below',
           'Below Your Price Range',
-          'ASUS Vivobook 15 (16GB / 512GB)',
+          'ASUS Vivobook 15 (16GB / 512GB SSD)',
           'ASUS',
           belowPrice,
-          'Budget productivity & value savings',
-          ['Intel Core i5 / Ryzen 5', '15.6" FHD Anti-Glare', '16GB RAM + 512GB NVMe SSD', 'Lightweight everyday chassis'],
-          `Saves ~₹${Math.max(0, basePrice - belowPrice).toLocaleString()} upfront vs your original bracket while still giving crisp multitasking.`
+          'Budget productivity & cash savings',
+          ['Intel Core i5 / Ryzen 5', '15.6" FHD Anti-Glare', '16GB RAM + 512GB NVMe', 'Lightweight chassis'],
+          `Saves ~₹${Math.max(0, basePrice - belowPrice).toLocaleString()} upfront while handling everyday work and browsing smoothly.`
         ),
         buildOption(
           'same',
@@ -138,69 +164,68 @@ function getFallbackRecommendations(
           'Lenovo IdeaPad Slim 5 (Intel Core Ultra)',
           'Lenovo',
           samePrice,
-          'Direct balanced upgrade at same budget',
-          ['Metal slim build', '100% sRGB IPS / OLED option', 'All-day battery + USB-C PD', '3-Year warranty bundle options'],
-          `Matches your ${brand} ${model} budget directly while upgrading thermals, display clarity, and fresh battery health.`
+          'Direct upgrade in your budget',
+          ['All-metal slim build', '100% sRGB IPS / OLED display', 'All-day battery + USB-C PD', 'Upgraded thermals'],
+          `Matches your budget directly while restoring warranty and noticeably improving display quality and battery life.`
         ),
         buildOption(
           'above',
           'Above Your Price Range',
-          'Apple MacBook Air M2 / M3 (16GB)',
+          'Apple MacBook Air M3 (16GB Unified)',
           'Apple',
           abovePrice,
-          'Long-term durability & top resale value',
-          ['Fanless Apple Silicon speed', '15–18 hr battery backup', 'Liquid Retina IPS display', '5+ yrs macOS longevity'],
-          `Costs more upfront, but delivers double the battery lifespan and the highest 3-year resale retention in India.`
+          'Multi-year speed & peak resale value',
+          ['Fanless Apple Silicon M3', 'Up to 18 hr battery life', 'Liquid Retina Display', '5+ yrs macOS longevity'],
+          `Higher upfront spend, but delivers silent performance and the strongest 3-year resale retention in India.`
         ),
       ],
     };
   }
 
-  // Default: Smartphone tiers scaled sensibly around the user's current price
-  let belowName = 'CMF Phone 1 / Moto G85 5G';
+  let belowName = 'Nothing CMF Phone 1 / Moto G85 5G';
   let belowBrand = 'Nothing / Motorola';
-  let belowSpecs = ['120Hz AMOLED Display', '5000mAh All-Day Battery', 'Clean Near-Stock Android', '5G Ready + OIS Camera'];
+  let belowSpecs = ['120Hz AMOLED Display', '5000mAh Battery', 'Clean Near-Stock Android', '50MP OIS Camera'];
 
-  let sameName = 'OnePlus Nord 4 5G / Nothing Phone (2a) Plus';
+  let sameName = 'OnePlus Nord 4 5G / Nothing Phone (3a)';
   let sameBrand = 'OnePlus / Nothing';
-  let sameSpecs = ['Snapdragon 7+ Gen 3 / Dimensity 7350', '120Hz 1.5K AMOLED', '5500mAh + 80W–100W Fast Charge', '4 Years OS & Security Updates'];
+  let sameSpecs = ['Snapdragon 7+ Gen 3 / 7s Gen 3', '120Hz 1.5K AMOLED', '5500mAh + Fast Charging', '4 Years OS Updates'];
 
-  let aboveName = 'OnePlus 12R 5G / Samsung Galaxy S24 FE';
+  let aboveName = 'OnePlus 13R 5G / Samsung Galaxy S24 FE';
   let aboveBrand = 'OnePlus / Samsung';
-  let aboveSpecs = ['Flagship Snapdragon / Exynos Chipset', '50MP OIS Flagship Sensor', 'LTPO AMOLED + Gorilla Glass', 'Long-Term Flagship Support'];
+  let aboveSpecs = ['Snapdragon 8 Gen 3 / Flagship SoC', '50MP Telephoto + OIS Camera', 'LTPO AMOLED + Gorilla Glass', 'Long-Term Flagship Updates'];
 
-  if (basePrice >= 55000) {
+  if (basePrice >= 48000) {
     belowName = 'OnePlus 13R 5G (12GB / 256GB)';
     belowBrand = 'OnePlus';
-    belowSpecs = ['Snapdragon 8 Gen 3', '6000mAh Silicon-Carbon Battery', '120Hz ProXDR AMOLED', '80W SUPERVOOC Charge'];
+    belowSpecs = ['Snapdragon 8 Gen 3', '6000mAh Battery + 80W Charge', '120Hz ProXDR AMOLED', '50MP Triple Camera'];
 
-    sameName = 'Apple iPhone 15 / Samsung Galaxy S24 5G';
-    sameBrand = 'Apple / Samsung';
-    sameSpecs = ['Flagship SoC + 5+ Yrs OS Support', 'IP68 Water & Dust Resistance', 'Pro-grade 48/50MP OIS Camera', 'High Indian Resale Value'];
+    sameName = 'OnePlus 13 5G / Samsung Galaxy S24 5G';
+    sameBrand = 'OnePlus / Samsung';
+    sameSpecs = ['Flagship SoC + 5–7 Yrs Updates', 'IP68 Water & Dust Resistance', 'Flagship Telephoto + OIS', 'Strong Indian Resale Value'];
 
-    aboveName = 'Apple iPhone 16 Pro / Samsung Galaxy S25 Ultra';
+    aboveName = 'Apple iPhone 16 / Samsung Galaxy S25';
     aboveBrand = 'Apple / Samsung';
-    aboveSpecs = ['Pro-Tier Titanium / Grade-5 Frame', '5x Optical Telephoto + 4K120', '7 Years Software Longevity', 'Top Exchange Recovery Later'];
+    aboveSpecs = ['Latest Flagship Silicon', 'Pro-Grade Video & Stabilization', 'Compact Premium Build + IP68', 'Best 3-Year Exchange Retention'];
   } else if (basePrice <= 18000) {
-    belowName = 'Redmi 13 5G / Moto G64 5G';
+    belowName = 'Redmi 14C / Moto G64 5G';
     belowBrand = 'Xiaomi / Motorola';
-    belowSpecs = ['5G Snapdragon / Dimensity', '6000mAh / 5000mAh Battery', '120Hz FHD+ Display', 'Fast 33W Charger Included'];
+    belowSpecs = ['6000mAh / 5000mAh Battery', '120Hz FHD+ Display', '50MP OIS Camera', 'Fast Charger In-Box'];
 
-    sameName = 'iQOO Z9 5G / Nothing CMF Phone 1';
+    sameName = 'iQOO Z9 5G / CMF Phone 1';
     sameBrand = 'iQOO / Nothing';
-    sameSpecs = ['AMOLED 120Hz 1800nits Peak', 'Sony IMX882 OIS Sensor', '5000mAh + 44W FlashCharge', 'Clean Lag-Free Performance'];
+    sameSpecs = ['120Hz Bright AMOLED', 'Dimensity 7200/7300 5G', 'Sony 50MP Sensor', 'Smooth Gaming & Daily UI'];
 
-    aboveName = 'Nothing Phone (2a) / OnePlus Nord CE4';
-    aboveBrand = 'Nothing / OnePlus';
-    aboveSpecs = ['100W / 45W Fast Charging', 'Snapdragon 7 Gen 3 / Dimensity 7200 Pro', 'Dual 50MP Camera Setup', '3+ Years Android Updates'];
+    aboveName = 'OnePlus Nord CE4 / Nothing Phone (2a) Plus';
+    aboveBrand = 'OnePlus / Nothing';
+    aboveSpecs = ['100W SUPERVOOC / Fast Charge', 'Snapdragon 7 Gen 3', 'Dual 50MP Camera Setup', '3+ Years Android Updates'];
   }
 
-  const belowPrice = Math.max(9999, Math.round((basePrice * 0.72) / 500) * 500 - 1);
-  const samePrice = Math.max(12999, Math.round(basePrice / 500) * 500 - 1);
-  const abovePrice = Math.max(19999, Math.round((basePrice * 1.35) / 500) * 500 - 1);
+  const belowPrice = Math.max(10999, Math.round((basePrice * 0.72) / 500) * 500 - 1);
+  const samePrice = Math.max(14999, Math.round(basePrice / 500) * 500 - 1);
+  const abovePrice = Math.max(22999, Math.round((basePrice * 1.35) / 500) * 500 - 1);
 
   return {
-    introMessage: `Here are 3 smart smartphone replacement picks for your ${brand} ${model} (~₹${basePrice.toLocaleString()})${focusNote} — covering a budget option below your price, a direct match in the same range, and a step-up option above it:`,
+    introMessage: `Here are 3 current smartphone picks compared to ${deviceLabel} (~₹${basePrice.toLocaleString()})${focusNote} — a budget saver below your range, a direct match in the same bracket, and a step-up option above it:`,
     options: [
       buildOption(
         'below',
@@ -210,7 +235,7 @@ function getFallbackRecommendations(
         belowPrice,
         'Best value & cash savings',
         belowSpecs,
-        `Keeps your upgrade ₹${Math.max(0, basePrice - belowPrice).toLocaleString()} cheaper than your original bracket while still upgrading battery health and 5G reliability.`
+        `Keeps your upgrade ~₹${Math.max(0, basePrice - belowPrice).toLocaleString()} cheaper upfront while upgrading battery life and 5G reliability.`
       ),
       buildOption(
         'same',
@@ -218,9 +243,9 @@ function getFallbackRecommendations(
         sameName,
         sameBrand,
         samePrice,
-        'Direct upgrade in your exact budget',
+        'Balanced upgrade in your current budget',
         sameSpecs,
-        `Same tier as your ${brand} ${model}, giving you 100% battery health, fresh 1-year warranty, and modern display/camera specs.`
+        `Matches your target bracket directly with a fresh 1-year warranty, full battery health, and modern display/camera upgrades.`
       ),
       buildOption(
         'above',
@@ -228,9 +253,9 @@ function getFallbackRecommendations(
         aboveName,
         aboveBrand,
         abovePrice,
-        'Premium flagship longevity & camera',
+        'Flagship camera, display & longevity',
         aboveSpecs,
-        `Worth stretching slightly after subtracting ~₹${exchangeValue.toLocaleString()} exchange value for flagship performance and longer resale life.`
+        `Worth the stretch after subtracting ~₹${exchangeValue.toLocaleString()} trade-in bonus if you plan to keep your next phone 3–4+ years.`
       ),
     ],
   };
@@ -238,47 +263,46 @@ function getFallbackRecommendations(
 
 async function generateRecommendations(params: {
   deviceId: string;
-  brand: string;
-  model: string;
+  deviceLabel: string;
   basePrice: number;
   repairCost: number;
   exchangeValue: number;
   issueLabel: string;
   focusPreference: string;
 }): Promise<{ introMessage: string; options: ReplacementOption[]; source: 'ai' | 'curated' }> {
-  const { deviceId, brand, model, basePrice, repairCost, exchangeValue, issueLabel, focusPreference } = params;
+  const { deviceId, deviceLabel, basePrice, repairCost, exchangeValue, issueLabel, focusPreference } = params;
 
   if (!process.env.GROQ_API_KEY) {
     return {
-      ...getFallbackRecommendations(deviceId, brand, model, basePrice, exchangeValue, focusPreference),
+      ...getFallbackRecommendations(deviceId, deviceLabel, basePrice, exchangeValue, focusPreference),
       source: 'curated',
     };
   }
 
-  const belowTarget = Math.max(9000, Math.round(basePrice * 0.72));
-  const sameLow = Math.max(10000, Math.round(basePrice * 0.9));
+  const belowTarget = Math.max(10999, Math.round(basePrice * 0.72));
+  const sameLow = Math.max(12000, Math.round(basePrice * 0.9));
   const sameHigh = Math.round(basePrice * 1.12);
   const aboveTarget = Math.round(basePrice * 1.35);
 
-  const prompt = `You are Renewix's India Electronics & Smartphone Replacement Advisor.
-The user currently owns: ${brand} ${model} (Category: ${deviceId})
-Current / Original Device Price: ₹${basePrice}
+  const prompt = `You are Renewix's India Consumer Electronics Advisor (Year 2025/2026).
+User's Current Device: ${deviceLabel} (Category: ${deviceId})
+Reference / Current Bracket Price: ₹${basePrice}
 Diagnosed Issue: ${issueLabel} (Estimated Repair Cost: ₹${repairCost})
-Estimated Trade-In / Exchange Value: ₹${exchangeValue}
-User Priority / Focus: ${focusPreference || 'balanced best all-rounder'}
+Estimated Trade-In / Exchange Bonus: ₹${exchangeValue}
+User Priority / Focus: ${focusPreference || 'balanced'}
 
-Recommend EXACTLY 3 real, currently popular models in the Indian market in the same category (${deviceId}):
-1. tier: "below", tierLabel: "Below Your Price Range" — Priced around ₹${belowTarget} (clearly cheaper than ₹${basePrice} to maximize savings).
-2. tier: "same", tierLabel: "Same Price Range" — Priced between ₹${sameLow} and ₹${sameHigh} (matching their current device tier).
-3. tier: "above", tierLabel: "Above Your Price Range" — Priced around ₹${aboveTarget} (worthwhile flagship/premium step-up).
+Recommend EXACTLY 3 current, popular 2024/2025/2026 models sold in India in the same category (${deviceId}).
+Do NOT recommend discontinued 2022/2023 models (avoid Redmi Note 12, Galaxy A54, OnePlus 11R, etc. — pick newer current equivalents like OnePlus Nord 4 / 13R / 13, Nothing Phone (2a) Plus / (3a), iQOO Neo 10R / 13, Samsung Galaxy A55 / S24 FE / S24 / S25, Motorola Edge 50 Pro, Apple iPhone 15 / 16):
+1. tier: "below", tierLabel: "Below Your Price Range" — Around ₹${belowTarget} (clearly cheaper than ₹${basePrice}).
+2. tier: "same", tierLabel: "Same Price Range" — Between ₹${sameLow} and ₹${sameHigh}.
+3. tier: "above", tierLabel: "Above Your Price Range" — Around ₹${aboveTarget} (premium step-up).
 
 Guidelines:
-- Use accurate real Indian street/Flipkart/Amazon pricing in INR (integer numbers, e.g., 24999, 34999).
-- Respect the user's priority focus (${focusPreference}) in selecting phones/devices and writing whyPickThis.
-- Give 4 concise spec highlights per option in "keySpecs" (processor, display, battery/charging, camera/OS updates).
-- Write a warm, direct 1-2 sentence "introMessage" summarizing how these 3 options compare with repairing (${issueLabel} at ~₹${repairCost}).
+- Real Indian market INR integer prices (e.g., 24999, 39999, 49999).
+- 4 concise highlights in "keySpecs".
+- Concise 1-2 sentence "introMessage" introducing the 3 picks cleanly.
 
-Return ONLY a valid JSON object matching:
+Return ONLY valid JSON:
 {
   "introMessage": string,
   "options": [
@@ -298,7 +322,7 @@ Return ONLY a valid JSON object matching:
   try {
     const completion = await groq.chat.completions.create({
       messages: [
-        { role: 'system', content: 'You output strict JSON only. Recommend real Indian market devices.' },
+        { role: 'system', content: 'You output strict JSON only. Recommend current 2024-2026 Indian market devices.' },
         { role: 'user', content: prompt },
       ],
       model: MODEL_ID,
@@ -336,16 +360,90 @@ Return ONLY a valid JSON object matching:
   } catch (error) {
     console.warn('[replacementChat] Falling back to curated tiers:', error);
     return {
-      ...getFallbackRecommendations(deviceId, brand, model, basePrice, exchangeValue, focusPreference),
+      ...getFallbackRecommendations(deviceId, deviceLabel, basePrice, exchangeValue, focusPreference),
       source: 'curated',
     };
   }
 }
 
+function buildOfflineFaqReply(
+  question: string,
+  deviceLabel: string,
+  basePrice: number,
+  repairCost: number,
+  exchangeValue: number,
+  issueLabel: string,
+  options: any[]
+): string {
+  const q = question.toLowerCase();
+  const budget = extractRequestedBudgetINR(question);
+
+  if (budget) {
+    let picks: Array<{ name: string; price: string; note: string }> = [];
+    let verdictPick = '';
+    if (budget >= 65000) {
+      picks = [
+        { name: 'Apple iPhone 16', price: '₹72,900 – ₹77,900', note: 'Best-in-class video, A18 longevity & highest Indian resale retention.' },
+        { name: 'Samsung Galaxy S25 / S24 Ultra', price: '₹74,999 – ₹89,999', note: '7 years of Galaxy AI & OS updates + pro zoom telephoto.' },
+        { name: 'OnePlus 13 5G', price: '₹69,999', note: 'Snapdragon 8 Elite flagship speed, 6000mAh battery & 100W fast charging.' },
+      ];
+      verdictPick = `Around **₹${budget.toLocaleString()}**, pick the **OnePlus 13 5G** for battery + fast charging value, or the **iPhone 16** if camera video & long-term resale matter most.`;
+    } else if (budget >= 42000) {
+      picks = [
+        { name: 'OnePlus 13R 5G (12GB/256GB)', price: '₹42,999 – ₹44,999', note: 'Snapdragon 8 Gen 3, huge 6000mAh battery, 80W charging & crisp flat AMOLED.' },
+        { name: 'iQOO 12 / iQOO Neo 10R Flagship Tier', price: '₹44,999 – ₹49,999', note: 'Peak gaming FPS, 50MP + 64MP 3x periscope telephoto camera, ultra-fast flash charge.' },
+        { name: 'Samsung Galaxy S24 5G / Vivo V40 Pro', price: '₹49,999 – ₹54,999', note: 'Compact flagship ergonomics + 7 yrs Samsung updates / ZEISS portrait optics.' },
+      ];
+      verdictPick = `For a **₹${budget.toLocaleString()}** budget, **OnePlus 13R 5G** saves ~₹5,000 below budget with phenomenal battery life, while **Samsung Galaxy S24 5G** (under bank offers) gives compact flagship feel and 7-year software support.`;
+    } else if (budget >= 27000) {
+      picks = [
+        { name: 'OnePlus Nord 4 5G', price: '₹27,999 – ₹29,999', note: 'Metal unibody, Snapdragon 7+ Gen 3, 5500mAh + 100W charge, 4 OS updates.' },
+        { name: 'Nothing Phone (3a) Pro / (2a) Plus', price: '₹27,999 – ₹31,999', note: 'Unique Glyph UI, clean bloatware-free Nothing OS, strong 50MP main & zoom lenses.' },
+        { name: 'Realme GT 6T / iQOO Neo 10R', price: '₹28,999 – ₹33,999', note: 'Flagship-grade brightness display & heavy gaming thermals.' },
+      ];
+      verdictPick = `Around **₹${budget.toLocaleString()}**, go with **OnePlus Nord 4 5G** for balanced endurance & charging, or **Nothing Phone (3a) Pro** for clean software and cameras.`;
+    } else {
+      picks = [
+        { name: 'CMF Phone 1 / Moto G85 5G', price: '₹14,999 – ₹17,999', note: 'Best clean 120Hz AMOLED value under ₹18k with reliable battery.' },
+        { name: 'iQOO Z9 5G / Realme Narzo 70 Pro', price: '₹18,999 – ₹19,999', note: 'Bright AMOLED + Sony IMX882 OIS camera for crisp daylight & portrait shots.' },
+        { name: 'Nothing Phone (2a) / OnePlus Nord CE4', price: '₹21,999 – ₹23,999', note: 'Smooth everyday UI, fast charging & dependable 3-year software support.' },
+      ];
+      verdictPick = `Around **₹${budget.toLocaleString()}**, **OnePlus Nord CE4** or **iQOO Z9 5G** delivers the smoothest day-to-day performance for the money.`;
+    }
+
+    const listText = picks.map((p) => `- **${p.name}** (${p.price}) — ${p.note}`).join('\n');
+    return `### Top Phone Picks Around ₹${budget.toLocaleString()}\n${listText}\n\n- **After Trade-In:** Subtracting ~₹${exchangeValue.toLocaleString()} exchange credit brings your net out-of-pocket spend down cleanly.\n\n### Final Verdict\n${verdictPick}`;
+  }
+
+  if (q.includes('exchange') || q.includes('trade') || q.includes('crack') || q.includes('broken')) {
+    return `### Exchange Value & Defect Rules\n- **Estimated Trade-In:** Around **₹${exchangeValue.toLocaleString()}** for ${deviceLabel} (${issueLabel}).\n- **Amazon / Flipkart Exchange:** Phones that power on with a readable IMEI qualify. Visible screen cracks or battery health drops usually trigger an instant deduction of **₹1,000–₹2,500** at doorstep pickup.\n- **Pro Tip:** Compare Amazon/Flipkart doorstep deduction against Cashify Instant Pickup — whichever pays more wins.\n\n### Final Verdict\nBack up your data and run a Cashify quick quote first; if doorstep exchange deducts over 35%, sell on Cashify directly and buy your replacement with bank card instant discount.`;
+  }
+
+  if (q.includes('repair') || q.includes('worth') || q.includes('save')) {
+    const lowestReplaceNet = options[0]?.netAfterExchangeINR || Math.max(basePrice - exchangeValue, 8000);
+    return `### Repair vs. Replace Financial Breakdown\n- **Estimated Repair Cost:** ~₹${repairCost.toLocaleString()}\n- **Net Replacement Cost (after ~₹${exchangeValue.toLocaleString()} exchange):** Starts around ~₹${lowestReplaceNet.toLocaleString()}\n- **Rule of Thumb:** Repairing stays smarter if the quote is under 35–40% of replacement cost and your motherboard/storage are healthy.\n\n### Final Verdict\nChoose **Repair** if the total bill stays under **₹${Math.round(lowestReplaceNet * 0.4).toLocaleString()}**; otherwise put that money plus your trade-in toward the **Same Price Range** phone for a fresh 1-year warranty and new battery.`;
+  }
+
+  if (q.includes('backup') || q.includes('data') || q.includes('transfer')) {
+    return `### Zero-Loss Switch & Data Backup Checklist\n1. **WhatsApp Backup:** Settings → Chats → Chat Backup → upload to Google Drive / iCloud on Wi-Fi.\n2. **Photos & Contacts:** Confirm Google Photos / iCloud sync shows "Backup complete".\n3. **UPI & Banking Apps:** Move your active physical SIM (or convert eSIM QR) to the new phone first before logging out.\n4. **Turn Off Activation Lock:** Remove Google Account / Find My Device before factory reset.\n\n### Final Verdict\nNever factory reset your old phone until WhatsApp chats and your primary UPI bank app are active and verified on the new phone.`;
+  }
+
+  const pickLines =
+    options?.length > 0
+      ? options
+          .map(
+            (o: any) =>
+              `- **${o.tierLabel}:** ${o.name} (~₹${Number(o.priceINR).toLocaleString()} sticker · ~₹${Number(o.netAfterExchangeINR).toLocaleString()} after trade-in)`
+          )
+          .join('\n')
+      : `- **Budget Bracket:** Ask for any price like *"best phone around 50k"* or *"under 25k"*`;
+
+  return `### Replacement Guide for ${deviceLabel}\n${pickLines}\n\n### Final Verdict\nAsk me about any specific budget (e.g. **"phone around 50k"**), camera/gaming comparisons, or broken-device exchange rules, and I will give you a clear recommendation.`;
+}
+
 async function generateChatReply(params: {
   deviceId: string;
-  brand: string;
-  model: string;
+  deviceLabel: string;
   basePrice: number;
   repairCost: number;
   exchangeValue: number;
@@ -357,8 +455,7 @@ async function generateChatReply(params: {
 }): Promise<{ reply: string; source: 'ai' | 'curated' }> {
   const {
     deviceId,
-    brand,
-    model,
+    deviceLabel,
     basePrice,
     repairCost,
     exchangeValue,
@@ -373,7 +470,7 @@ async function generateChatReply(params: {
 
   if (!process.env.GROQ_API_KEY) {
     return {
-      reply: buildOfflineFaqReply(latestQuestion, brand, model, basePrice, repairCost, exchangeValue, issueLabel, currentOptions),
+      reply: buildOfflineFaqReply(latestQuestion, deviceLabel, basePrice, repairCost, exchangeValue, issueLabel, currentOptions),
       source: 'curated',
     };
   }
@@ -386,38 +483,40 @@ async function generateChatReply(params: {
               `- [${o.tierLabel || o.tier}] ${o.name}: Sticker ₹${o.priceINR}, Net after trade-in ~₹${o.netAfterExchangeINR}, Specs: ${(o.keySpecs || []).join(', ')}`
           )
           .join('\n')
-      : 'No prior options loaded yet.';
+      : 'No prior tier options loaded.';
 
-  const systemPrompt = `You are the Renewix Replacement Advisor Chatbot — an unbiased, sharp Indian smartphone & electronics expert.
+  const systemPrompt = `You are Renewix's India Electronics & Smartphone Replacement Advisor (Year 2025/2026).
 
-USER'S CURRENT DEVICE & DIAGNOSIS CONTEXT:
-- Current Device: ${brand} ${model} (Category: ${deviceId})
-- Reference / Current Bracket Price: ₹${basePrice}
-- Diagnosed Issue: ${issueLabel}
-- Estimated Repair Cost: ₹${repairCost}
-- Estimated Exchange / Trade-In Value (broken/used): ₹${exchangeValue}
+USER CONTEXT:
+- Current Device: ${deviceLabel} (Category: ${deviceId})
+- Current Reference Tier: ₹${basePrice}
+- Diagnosed Issue: ${issueLabel} (Est. Repair: ₹${repairCost})
+- Est. Trade-In Credit: ₹${exchangeValue}
 - Repairability Score: ${score !== undefined ? `${score}/100` : 'N/A'} (${comparison || 'Evaluated'})
 
-CURRENT 3 TIER RECOMMENDATIONS SHOWN TO USER:
+ACTIVE 3 TIER RECOMMENDATIONS:
 ${optionsSummary}
 
-WHAT YOU MUST DO:
-1. Clarify ANY question about replacing the device:
-   - Compare the 3 options (below / same / above price range) on camera, gaming, battery, display, software updates, or after-sales service centers in India.
-   - Answer trade-in & exchange questions (Amazon/Flipkart exchange inspection for cracked screens/battery issues, Cashify quotes, wiping data before handover, SIM/eSIM transfer, WhatsApp backup).
-   - Explain repair-vs-replace break-even math using the exact ₹ figures above, bank/no-cost EMI card offers, upcoming sale timing (Republic Day / Big Billion Days / Great Indian Festival), or refurbished alternatives.
-   - If the user asks for phones at a specific budget or for a specific use-case (e.g., "under 20k", "best camera phone", "compact phone"), give 2-3 specific real Indian models with realistic INR prices.
-2. Keep replies clear, structured, scannable (short paragraphs or bullet points with **bold** model names/prices), friendly, and honest. Never invent fake coupon codes.`;
+STRICT FORMATTING & ANSWER RULES:
+1. NEVER output wide multi-column Markdown pipe tables ("| col | col |" or "|---|---|"). Tables break narrow chat drawers.
+2. Format cleanly using short \`###\` headings, crisp bullet points (\`- **Device Name (₹Price):** Key point\`), and concise real-world takeaways.
+3. ALWAYS handle custom budget queries accurately! If the user asks for phones around any price (e.g. "50k", "50 thousand", "under 25k", "₹30,000"), recommend 2–3 current 2024–2026 Indian market phones around that exact budget with realistic INR prices and net cost after ~₹${exchangeValue} exchange.
+4. ALWAYS end EVERY response with a dedicated final section headed exactly:
+### Final Verdict
+followed by 1–2 bold, decisive sentences telling the user clearly which single choice wins for their case and why.`;
 
   try {
     const completion = await groq.chat.completions.create({
       messages: [
         { role: 'system', content: systemPrompt },
-        ...messages.slice(-10).map((m) => ({ role: m.role, content: m.content })),
+        ...messages.slice(-8).map((m) => ({
+          role: m.role,
+          content: m.content.slice(0, 3000),
+        })),
       ],
       model: MODEL_ID,
-      temperature: 0.35,
-      max_tokens: 750,
+      temperature: 0.3,
+      max_tokens: 800,
     });
 
     const content = completion.choices[0]?.message?.content?.trim();
@@ -426,43 +525,10 @@ WHAT YOU MUST DO:
   } catch (error) {
     console.warn('[replacementChat] Chat fallback used:', error);
     return {
-      reply: buildOfflineFaqReply(latestQuestion, brand, model, basePrice, repairCost, exchangeValue, issueLabel, currentOptions),
+      reply: buildOfflineFaqReply(latestQuestion, deviceLabel, basePrice, repairCost, exchangeValue, issueLabel, currentOptions),
       source: 'curated',
     };
   }
-}
-
-function buildOfflineFaqReply(
-  question: string,
-  brand: string,
-  model: string,
-  basePrice: number,
-  repairCost: number,
-  exchangeValue: number,
-  issueLabel: string,
-  options: any[]
-): string {
-  const q = question.toLowerCase();
-
-  if (q.includes('exchange') || q.includes('trade') || q.includes('crack') || q.includes('broken')) {
-    return `For your **${brand} ${model}** (${issueLabel}), estimated trade-in value is around **₹${exchangeValue.toLocaleString()}**.\n\n• **Flipkart & Amazon Exchange:** Accepts phones that turn on with working touch/IMEI; heavy screen cracks lower final pickup deduction by ₹1,000–₹2,500.\n• **Before handover:** Back up WhatsApp + Google Photos, remove your Google/Apple ID lock (FRP/Find My), and factory reset only at pickup.`;
-  }
-
-  if (q.includes('repair') || q.includes('worth') || q.includes('save')) {
-    const lowestReplaceNet = options[0]?.netAfterExchangeINR || Math.max(basePrice - exchangeValue, 8000);
-    return `Here is the exact math for your **${brand} ${model}**:\n\n• **Repair Estimate:** ~₹${repairCost.toLocaleString()}\n• **Net Replacement Cost (after ~₹${exchangeValue.toLocaleString()} trade-in):** Starts around ~₹${lowestReplaceNet.toLocaleString()}\n\nIf repair is below **35–40%** of the replacement net cost and your motherboard/storage are healthy, repairing saves significant upfront cash. If you also want a fresh battery, 1-year warranty, and new 5G hardware, choosing the **Same Price Range** or **Below Price Range** pick gives clean value.`;
-  }
-
-  if (q.includes('backup') || q.includes('data') || q.includes('transfer')) {
-    return `**Zero-Loss Phone Switch Checklist:**\n• **WhatsApp:** Settings → Chats → Chat backup → Back up to Google Drive / iCloud.\n• **Photos & Contacts:** Enable Google Photos sync & verify Contacts sync under Accounts.\n• **Banking & UPI Apps:** Keep your active SIM in the new phone first so SMS verification completes cleanly.\n• **eSIM users:** Request eSIM QR migration before wiping your ${brand} ${model}.`;
-  }
-
-  const pickList =
-    options?.length > 0
-      ? options.map((o: any) => `• **${o.tierLabel}:** ${o.name} (~₹${Number(o.priceINR).toLocaleString()} sticker / ~₹${Number(o.netAfterExchangeINR).toLocaleString()} net)`).join('\n')
-      : '';
-
-  return `Here is a quick breakdown for your **${brand} ${model}** (~₹${basePrice.toLocaleString()} bracket):\n\n${pickList}\n\nAsk me anything specific—such as camera/battery differences between these picks, exchange deductions for ${issueLabel}, bank/sale timing, or a custom budget like *"best under ₹20,000"*.`;
 }
 
 export const handler = async (event: HttpRequest): Promise<HttpResponse> => {
@@ -474,7 +540,6 @@ export const handler = async (event: HttpRequest): Promise<HttpResponse> => {
       return validationError('Request body must be valid JSON');
     }
 
-    // Default action to 'recommend' when hitting /replacement/recommendations directly
     if (event.rawPath?.includes('recommendations') && !rawBody.action) {
       rawBody.action = 'recommend';
     }
@@ -486,25 +551,26 @@ export const handler = async (event: HttpRequest): Promise<HttpResponse> => {
 
     const data = parsed.data;
     const deviceId = data.deviceId || 'smartphone';
-    const brand = data.brand && data.brand !== 'Your' ? data.brand : 'Your';
-    const model = data.model && data.model !== 'Device' ? data.model : 'Smartphone';
+    const deviceLabel = formatDeviceName(data.brand, data.model, deviceId);
     const basePrice =
       data.currentPriceINR && data.currentPriceINR > 2000
         ? Math.round(data.currentPriceINR)
         : getDefaultBasePrice(deviceId);
     const exchangeValue =
-      data.exchangeValueINR !== undefined
+      data.exchangeValueINR !== undefined && data.exchangeValueINR !== null
         ? Math.round(data.exchangeValueINR)
         : Math.max(1500, Math.round(basePrice * 0.2));
-    const repairCost = data.repairCostINR !== undefined ? Math.round(data.repairCostINR) : Math.round(basePrice * 0.18);
+    const repairCost =
+      data.repairCostINR !== undefined && data.repairCostINR !== null
+        ? Math.round(data.repairCostINR)
+        : Math.round(basePrice * 0.18);
     const issueLabel = data.issueLabel || 'Hardware issue';
     const focusPreference = data.focusPreference || 'balanced';
 
     if (data.action === 'recommend') {
       const result = await generateRecommendations({
         deviceId,
-        brand,
-        model,
+        deviceLabel,
         basePrice,
         repairCost,
         exchangeValue,
@@ -527,14 +593,13 @@ export const handler = async (event: HttpRequest): Promise<HttpResponse> => {
 
     const chatResult = await generateChatReply({
       deviceId,
-      brand,
-      model,
+      deviceLabel,
       basePrice,
       repairCost,
       exchangeValue,
       issueLabel,
-      score: data.score,
-      comparison: data.comparison,
+      score: data.score ?? undefined,
+      comparison: data.comparison ?? undefined,
       messages,
       currentOptions: data.currentOptions || [],
     });

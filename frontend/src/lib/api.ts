@@ -603,10 +603,17 @@ export const api = {
     currentOptions?: any[];
   }) {
     try {
+      const sanitizedPayload = {
+        ...payload,
+        messages: payload.messages.slice(-10).map((m) => ({
+          role: m.role,
+          content: m.content.slice(0, 4000),
+        })),
+      };
       const res = await fetch(`${API_BASE_URL}/replacement/chat`, {
         method: 'POST',
         headers: await getHeaders(),
-        body: JSON.stringify({ action: 'chat', ...payload }),
+        body: JSON.stringify({ action: 'chat', ...sanitizedPayload }),
       });
       if (res.ok) {
         const json = await res.json();
@@ -614,21 +621,83 @@ export const api = {
           ...json,
           data: json.data || json,
         };
+      } else {
+        console.warn('[api.ts] Backend replacement chat returned status:', res.status);
       }
     } catch {
       console.info('[api.ts] Standalone fallback for replacement chat');
     }
 
-    const q = payload.messages[payload.messages.length - 1]?.content?.toLowerCase() || '';
-    let reply = `For your **${payload.brand || ''} ${payload.model || 'device'}**, the 3 price-tier options above give you flexibility to save cash, match your budget, or upgrade. Feel free to ask about **exchange deductions**, **repair vs replace savings**, or **data backup before trading in**.`;
-    if (q.includes('exchange') || q.includes('trade')) {
-      reply = `Trade-in portals (Amazon/Flipkart/Cashify) accept devices that power on with a valid IMEI. For screen cracks or battery wear, expect a deduction of ~₹1,000–₹2,500 off the full exchange quote—still reducing net outlay nicely.`;
-    } else if (q.includes('backup') || q.includes('transfer')) {
-      reply = `Back up WhatsApp (Google Drive/iCloud) and Google Photos, transfer your active SIM/eSIM first so UPI & banking apps verify cleanly, then wipe the device during exchange handover.`;
+    const rawQ = payload.messages[payload.messages.length - 1]?.content || '';
+    const q = rawQ.toLowerCase();
+    const exchangeVal = payload.exchangeValueINR ?? 5000;
+    const isGenericDevice =
+      (!payload.brand || payload.brand === 'Your') && (!payload.model || payload.model === 'Device');
+    const deviceLabel = isGenericDevice
+      ? `your ${payload.deviceId || 'smartphone'}`
+      : `your ${payload.brand || ''} ${payload.model || ''}`.trim();
+
+    // Parse custom budget requests cleanly even in standalone mode (e.g. "50k", "50 thousnad", "under 25000")
+    const normalized = q.replace(/,/g, '');
+    const kMatch = normalized.match(/(\d+(?:\.\d+)?)\s*(?:k|thousand|thousnad|thousnd|grand)\b/);
+    const numMatch = normalized.match(/(?:rs\.?|inr|₹|under|around|budget|range|for|at)\s*(\d{4,6})\b/);
+    const budget = kMatch
+      ? Math.round(parseFloat(kMatch[1]) * 1000)
+      : numMatch
+      ? parseInt(numMatch[1], 10)
+      : null;
+
+    if (budget && budget >= 5000) {
+      let listText = '';
+      let verdict = '';
+      if (budget >= 65000) {
+        listText = `- **Apple iPhone 16** (₹72,900 – ₹77,900) — Best video camera, A18 speed & highest resale value.\n- **Samsung Galaxy S25** (₹74,999 – ₹80,999) — 7 years OS updates, compact flagship & Galaxy AI.\n- **OnePlus 13 5G** (₹69,999) — Snapdragon 8 Elite, 6000mAh battery & 100W fast charging.`;
+        verdict = `Pick **OnePlus 13 5G** for battery & charging speed, or **iPhone 16** for long-term resale & video.`;
+      } else if (budget >= 42000) {
+        listText = `- **OnePlus 13R 5G (12GB/256GB)** (₹42,999) — Snapdragon 8 Gen 3, huge 6000mAh battery & flat 120Hz AMOLED.\n- **Samsung Galaxy S24 5G / S24 FE** (₹47,999 – ₹52,999 w/ offers) — Flagship OIS camera & 7 years of updates.\n- **iQOO 12 / Realme GT 7 Pro** (₹49,999 – ₹54,999) — Peak gaming stability + periscope telephoto camera.`;
+        verdict = `Around **₹${budget.toLocaleString()}**, the **OnePlus 13R 5G** gives the best battery + everyday value under budget, while **Galaxy S24 5G** wins for compact flagship cameras & 7-year software support.`;
+      } else if (budget >= 27000) {
+        listText = `- **OnePlus Nord 4 5G** (₹27,999 – ₹29,999) — Metal build, 5500mAh battery + 100W charge, 4 OS updates.\n- **Nothing Phone (3a) Pro** (₹29,999) — Clean Nothing OS with dedicated telephoto + solid daytime/night cameras.\n- **iQOO Neo 10R 5G** (₹28,999) — High-FPS gaming processor & bright AMOLED panel.`;
+        verdict = `Around **₹${budget.toLocaleString()}**, pick **OnePlus Nord 4 5G** for long-term battery endurance or **Nothing Phone (3a) Pro** for clean UI and cameras.`;
+      } else {
+        listText = `- **CMF Phone 1 / Moto G85 5G** (₹14,999 – ₹17,999) — Clean 120Hz AMOLED value pick.\n- **iQOO Z9 5G** (₹18,999) — Bright AMOLED + Sony IMX882 OIS camera.\n- **OnePlus Nord CE4** (₹22,999) — 100W fast charging & smooth OxygenOS experience.`;
+        verdict = `Around **₹${budget.toLocaleString()}**, **OnePlus Nord CE4** or **iQOO Z9 5G** offers the best mix of camera OIS and charging speed.`;
+      }
+      return {
+        success: true,
+        data: {
+          reply: `### Top Phone Picks Around ₹${budget.toLocaleString()}\n${listText}\n\n- **After Trade-In:** Applying ~₹${exchangeVal.toLocaleString()} exchange lowers net out-of-pocket cost cleanly.\n\n### Final Verdict\n${verdict}`,
+          source: 'curated',
+        },
+      };
     }
+
+    if (q.includes('exchange') || q.includes('trade') || q.includes('crack') || q.includes('broken')) {
+      return {
+        success: true,
+        data: {
+          reply: `### Exchange & Trade-In Guide\n- **Estimated Trade-In:** ~**₹${exchangeVal.toLocaleString()}** for ${deviceLabel}.\n- **Doorstep Rules:** Amazon/Flipkart accept devices that power on with valid IMEI; cracked glass or battery issues usually deduct ₹1,000–₹2,500 at pickup.\n- **Tip:** Compare Amazon/Flipkart instant exchange against a Cashify quote before confirming.\n\n### Final Verdict\nUse whichever portal offers a higher net quote after inspecting your screen/battery condition, and apply a bank card offer on top.`,
+          source: 'curated',
+        },
+      };
+    }
+
+    if (q.includes('backup') || q.includes('transfer') || q.includes('data')) {
+      return {
+        success: true,
+        data: {
+          reply: `### Safe Data Switch Checklist\n1. **WhatsApp Backup:** Settings → Chats → Chat Backup to Google Drive / iCloud.\n2. **Photos & Contacts:** Confirm Google Photos & Contacts cloud sync finished.\n3. **SIM & UPI Apps:** Move your active SIM/eSIM first so banking apps activate cleanly.\n4. **Factory Reset:** Remove Google/Apple Find My lock right before handing over.\n\n### Final Verdict\nVerify WhatsApp and your main UPI app work on the new phone before wiping ${deviceLabel}.`,
+          source: 'curated',
+        },
+      };
+    }
+
     return {
       success: true,
-      data: { reply, source: 'curated' },
+      data: {
+        reply: `### Replacement Advisor for ${deviceLabel}\n- Ask about any budget (for example: **"best phone around 50k"** or **"under ₹25,000"**).\n- Ask to compare **camera**, **battery**, **gaming**, or **broken-phone exchange value** across the 3 options above.\n\n### Final Verdict\nPick the **Same Price Range** model if you want a balanced warranty upgrade without spending extra, or tap **Below Price Range** to save cash upfront.`,
+        source: 'curated',
+      },
     };
   },
 };
