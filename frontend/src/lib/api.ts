@@ -499,7 +499,138 @@ export const api = {
       data: { history: localList },
       history: localList,
     };
-  }
+  },
+
+  async getReplacementRecommendations(payload: {
+    deviceId?: string;
+    brand?: string;
+    model?: string;
+    currentPriceINR?: number;
+    repairCostINR?: number;
+    exchangeValueINR?: number;
+    issueLabel?: string;
+    score?: number;
+    comparison?: string;
+    focusPreference?: string;
+  }) {
+    try {
+      const res = await fetch(`${API_BASE_URL}/replacement/recommendations`, {
+        method: 'POST',
+        headers: await getHeaders(),
+        body: JSON.stringify({ action: 'recommend', ...payload }),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        return {
+          ...json,
+          data: json.data || json,
+        };
+      }
+    } catch {
+      console.info('[api.ts] Standalone fallback for replacement recommendations');
+    }
+
+    const basePrice = payload.currentPriceINR && payload.currentPriceINR > 2000 ? Math.round(payload.currentPriceINR) : 26999;
+    const exchangeVal = payload.exchangeValueINR ?? Math.max(1500, Math.round(basePrice * 0.2));
+    const belowPrice = Math.max(9999, Math.round((basePrice * 0.72) / 500) * 500 - 1);
+    const samePrice = Math.max(12999, Math.round(basePrice / 500) * 500 - 1);
+    const abovePrice = Math.max(19999, Math.round((basePrice * 1.35) / 500) * 500 - 1);
+    const mkLinks = (name: string) => ({
+      amazonUrl: `https://www.amazon.in/s?k=${encodeURIComponent(name)}`,
+      flipkartUrl: `https://www.flipkart.com/search?q=${encodeURIComponent(name)}`,
+    });
+
+    const fallback = {
+      basePriceINR: basePrice,
+      exchangeValueINR: exchangeVal,
+      repairCostINR: payload.repairCostINR ?? Math.round(basePrice * 0.18),
+      source: 'curated',
+      introMessage: `Here are 3 curated options compared to your ${payload.brand || 'current'} ${payload.model || 'device'} (~₹${basePrice.toLocaleString()}):`,
+      options: [
+        {
+          tier: 'below',
+          tierLabel: 'Below Your Price Range',
+          name: 'Nothing CMF Phone 1 / Moto G85 5G',
+          brand: 'Nothing / Motorola',
+          priceINR: belowPrice,
+          netAfterExchangeINR: Math.max(belowPrice - exchangeVal, 999),
+          bestFor: 'Maximum savings & clean battery life',
+          keySpecs: ['120Hz AMOLED Display', '5000mAh All-Day Battery', 'Clean Android Experience', '5G + OIS Camera'],
+          whyPickThis: `Saves ₹${Math.max(0, basePrice - belowPrice).toLocaleString()} upfront while giving fresh warranty & battery health.`,
+          ...mkLinks('Nothing CMF Phone 1'),
+        },
+        {
+          tier: 'same',
+          tierLabel: 'Same Price Range',
+          name: 'OnePlus Nord 4 5G / Nothing Phone (2a) Plus',
+          brand: 'OnePlus / Nothing',
+          priceINR: samePrice,
+          netAfterExchangeINR: Math.max(samePrice - exchangeVal, 999),
+          bestFor: 'Direct balanced upgrade at your current price',
+          keySpecs: ['Snapdragon 7+ Gen 3 / Dimensity 7350', '120Hz 1.5K AMOLED', '5500mAh + 80W–100W Charge', '4 Years OS Updates'],
+          whyPickThis: 'Matches your budget bracket directly while doubling battery endurance and restoring 1-year warranty.',
+          ...mkLinks('OnePlus Nord 4 5G'),
+        },
+        {
+          tier: 'above',
+          tierLabel: 'Above Your Price Range',
+          name: 'OnePlus 12R 5G / Samsung Galaxy S24 FE',
+          brand: 'OnePlus / Samsung',
+          priceINR: abovePrice,
+          netAfterExchangeINR: Math.max(abovePrice - exchangeVal, 999),
+          bestFor: 'Flagship speed, camera & multi-year longevity',
+          keySpecs: ['Flagship Snapdragon / Exynos SoC', '50MP Flagship OIS Sensor', 'LTPO AMOLED + Gorilla Glass', 'Long-Term OS Support'],
+          whyPickThis: `Worth stretching after ~₹${exchangeVal.toLocaleString()} trade-in bonus for flagship resale retention.`,
+          ...mkLinks('OnePlus 12R 5G'),
+        },
+      ],
+    };
+
+    return { success: true, data: fallback };
+  },
+
+  async sendReplacementChat(payload: {
+    deviceId?: string;
+    brand?: string;
+    model?: string;
+    currentPriceINR?: number;
+    repairCostINR?: number;
+    exchangeValueINR?: number;
+    issueLabel?: string;
+    score?: number;
+    comparison?: string;
+    messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+    currentOptions?: any[];
+  }) {
+    try {
+      const res = await fetch(`${API_BASE_URL}/replacement/chat`, {
+        method: 'POST',
+        headers: await getHeaders(),
+        body: JSON.stringify({ action: 'chat', ...payload }),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        return {
+          ...json,
+          data: json.data || json,
+        };
+      }
+    } catch {
+      console.info('[api.ts] Standalone fallback for replacement chat');
+    }
+
+    const q = payload.messages[payload.messages.length - 1]?.content?.toLowerCase() || '';
+    let reply = `For your **${payload.brand || ''} ${payload.model || 'device'}**, the 3 price-tier options above give you flexibility to save cash, match your budget, or upgrade. Feel free to ask about **exchange deductions**, **repair vs replace savings**, or **data backup before trading in**.`;
+    if (q.includes('exchange') || q.includes('trade')) {
+      reply = `Trade-in portals (Amazon/Flipkart/Cashify) accept devices that power on with a valid IMEI. For screen cracks or battery wear, expect a deduction of ~₹1,000–₹2,500 off the full exchange quote—still reducing net outlay nicely.`;
+    } else if (q.includes('backup') || q.includes('transfer')) {
+      reply = `Back up WhatsApp (Google Drive/iCloud) and Google Photos, transfer your active SIM/eSIM first so UPI & banking apps verify cleanly, then wipe the device during exchange handover.`;
+    }
+    return {
+      success: true,
+      data: { reply, source: 'curated' },
+    };
+  },
 };
 
 // Simple global state for MVP flow

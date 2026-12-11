@@ -20,6 +20,7 @@ import { handler as saveRepairHistory } from './handlers/saveRepairHistory';
 import { handler as listRepairHistory } from './handlers/listRepairHistory';
 import { handler as inspectVision } from './handlers/inspectVision';
 import { handler as marketVerdict } from './handlers/marketVerdict';
+import { handler as replacementChat } from './handlers/replacementChat';
 
 const app = express();
 
@@ -122,6 +123,8 @@ app.get('/providers', adaptHandler(listProviders));
 app.post('/diagnosis/start', adaptHandler(startDiagnosis));
 app.post('/diagnosis/analyze', adaptHandler(analyzeDiagnosis));
 app.post('/diagnosis/market-verdict', adaptHandler(marketVerdict));
+app.post('/replacement/recommendations', adaptHandler(replacementChat));
+app.post('/replacement/chat', adaptHandler(replacementChat));
 app.get('/diagnosis/:id', adaptHandler(getDiagnosis));
 app.post('/repair-history', adaptHandler(saveRepairHistory));
 app.get('/repair-history', adaptHandler(listRepairHistory));

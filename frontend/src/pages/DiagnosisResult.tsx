@@ -343,11 +343,11 @@ export default function DiagnosisResult() {
             <span>Local Repair Shops</span>
           </Link>
           <Link
-            to="/deals"
+            to="/deals?advisor=open"
             className="px-4 py-2.5 rounded-xl bg-[#F9C49B]/30 border-2 border-[#E28E5C]/40 hover:bg-[#F9C49B]/50 text-xs font-extrabold text-[#17251D] transition-all flex items-center gap-2 shadow-xs cursor-pointer"
           >
             <Banknote className="w-4 h-4 text-[#103D29]" />
-            <span>Replacement Deals</span>
+            <span>Replacement Deals & AI Picks</span>
           </Link>
         </div>
       </div>

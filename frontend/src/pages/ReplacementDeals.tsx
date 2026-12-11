@@ -1,5 +1,5 @@
 import { useEffect, useState, useMemo } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
   ExternalLink,
@@ -19,9 +19,11 @@ import {
   BarChart3,
   TrendingDown,
   Wrench,
+  Bot,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { fetchUserProfile, getCachedUserProfile } from '../lib/firebaseAuth';
+import ReplacementAdvisorChatbot from '../components/ReplacementAdvisorChatbot';
 
 interface MarketplaceOption {
   platform: string;
@@ -50,8 +52,10 @@ interface TechEvent {
 }
 
 export default function ReplacementDeals() {
+  const [searchParams] = useSearchParams();
   const [intakeData, setIntakeData] = useState<any>({});
   const [copiedCoupon, setCopiedCoupon] = useState<string | null>(null);
+  const [chatOpen, setChatOpen] = useState<boolean>(searchParams.get('advisor') === 'open');
 
   // Price Drop Alert State
   const [targetPrice, setTargetPrice] = useState<number>(12000);
@@ -424,7 +428,15 @@ export default function ReplacementDeals() {
             </p>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setChatOpen(true)}
+              className="px-4 py-2.5 rounded-xl bg-[#E28E5C] hover:bg-[#d57d4a] text-white text-xs font-extrabold flex items-center gap-2 transition-all cursor-pointer shadow-editorial"
+            >
+              <Bot className="w-4 h-4" />
+              <span>AI Phone Picks (3 Tiers & Chat)</span>
+            </button>
             <Link
               to="/compare"
               className="px-4 py-2.5 rounded-xl bg-white border-2 border-[#103D29]/20 hover:bg-[#F9EBDD] text-xs font-extrabold text-[#17251D] flex items-center gap-2 transition-all cursor-pointer shadow-xs"
@@ -1288,6 +1300,24 @@ export default function ReplacementDeals() {
           Connect to Local Repair Shops in {userCity}
         </Link>
       </div>
+
+      <ReplacementAdvisorChatbot
+        isOpen={chatOpen}
+        onOpenChange={setChatOpen}
+        context={{
+          deviceId: intakeData.deviceId || 'smartphone',
+          brand: deviceBrand,
+          model: deviceModel,
+          currentPriceINR: replaceBasePrice,
+          repairCostINR: storedResult?.repairCostRange
+            ? Math.round((storedResult.repairCostRange.minINR + storedResult.repairCostRange.maxINR) / 2)
+            : undefined,
+          exchangeValueINR: exchangeValue,
+          issueLabel: storedResult?.likelyIssueLabel || storedResult?.likelyIssue,
+          score: storedResult?.score,
+          comparison: storedResult?.comparison,
+        }}
+      />
     </div>
   );
 }

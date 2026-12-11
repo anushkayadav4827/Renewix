@@ -12,13 +12,16 @@ import {
   Clock,
   Info,
   HeartPulse,
+  Bot,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
+import ReplacementAdvisorChatbot from '../components/ReplacementAdvisorChatbot';
 
 export default function RepairVsReplace() {
   const navigate = useNavigate();
   const [result, setResult] = useState<any>(null);
   const [intakeData, setIntakeData] = useState<any>({});
+  const [chatOpen, setChatOpen] = useState(false);
 
   useEffect(() => {
     // 1. Load intake data
@@ -173,8 +176,16 @@ export default function RepairVsReplace() {
         </div>
 
         <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setChatOpen(true)}
+            className="px-4 py-2.5 rounded-xl bg-[#103D29] text-white hover:bg-[#174C32] text-xs font-extrabold flex items-center gap-2 transition-all cursor-pointer shadow-xs"
+          >
+            <Bot className="w-4 h-4 text-[#F9C49B]" />
+            <span>Replace AI Advisor (3 Picks)</span>
+          </button>
           <Link
-            to="/deals"
+            to="/deals?advisor=open"
             className="px-4 py-2.5 rounded-xl bg-[#F9C49B]/30 border-2 border-[#E28E5C]/40 text-[#17251D] hover:bg-[#F9C49B]/50 text-xs font-extrabold flex items-center gap-2 transition-all cursor-pointer shadow-xs"
           >
             <ShoppingBag className="w-4 h-4 text-[#103D29]" />
@@ -353,13 +364,23 @@ export default function RepairVsReplace() {
             </div>
           </div>
 
-          <Link
-            to="/deals"
-            className="w-full py-4 rounded-2xl bg-white border-2 border-[#103D29]/20 hover:bg-[#F9EBDD] text-[#17251D] font-extrabold text-sm flex items-center justify-center gap-2 transition-all shadow-sm cursor-pointer mt-2"
-          >
-            <ShoppingBag className="w-4 h-4 text-[#103D29]" />
-            <span>Compare Replacement Deals & Stores</span>
-          </Link>
+          <div className="space-y-2 mt-2">
+            <button
+              type="button"
+              onClick={() => setChatOpen(true)}
+              className="w-full py-4 rounded-2xl bg-[#E28E5C] hover:bg-[#d57d4a] text-white font-extrabold text-sm flex items-center justify-center gap-2 transition-all shadow-sm cursor-pointer"
+            >
+              <Bot className="w-4 h-4" />
+              <span>Replace: Get 3 Phone Picks & AI Chat</span>
+            </button>
+            <Link
+              to="/deals?advisor=open"
+              className="w-full py-3 rounded-2xl bg-white border-2 border-[#103D29]/20 hover:bg-[#F9EBDD] text-[#17251D] font-extrabold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer"
+            >
+              <ShoppingBag className="w-4 h-4 text-[#103D29]" />
+              <span>Compare Online Stores & Coupons</span>
+            </Link>
+          </div>
         </div>
       </div>
 
@@ -615,7 +636,7 @@ export default function RepairVsReplace() {
         </Link>
 
         <Link
-          to="/deals"
+          to="/deals?advisor=open"
           className="flex-1 min-h-[56px] px-6 py-4 rounded-2xl bg-white hover:bg-[#F9EBDD] border-2 border-[#103D29]/20 text-[#17251D] text-xs sm:text-sm font-extrabold transition-all flex items-center justify-center gap-2 shadow-sm cursor-pointer"
         >
           <ShoppingBag className="w-4 h-4 text-[#103D29]" />
@@ -623,6 +644,22 @@ export default function RepairVsReplace() {
           <ArrowRight className="w-4 h-4 text-[#103D29]" />
         </Link>
       </div>
+
+      <ReplacementAdvisorChatbot
+        isOpen={chatOpen}
+        onOpenChange={setChatOpen}
+        context={{
+          deviceId: intakeData.deviceId || 'smartphone',
+          brand: deviceBrand,
+          model: deviceModel,
+          currentPriceINR: replaceAvg,
+          repairCostINR: repairAvg,
+          exchangeValueINR: exchangeValue,
+          issueLabel: result?.likelyIssueLabel || result?.likelyIssue,
+          score: result?.score,
+          comparison: result?.comparison,
+        }}
+      />
     </div>
   );
 }
