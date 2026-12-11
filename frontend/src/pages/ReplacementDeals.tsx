@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { fetchUserProfile, getCachedUserProfile } from '../lib/firebaseAuth';
+import { computeEnvironmentalImpact } from '../lib/impactMetrics';
 import ReplacementAdvisorChatbot from '../components/ReplacementAdvisorChatbot';
 
 interface MarketplaceOption {
@@ -92,10 +93,29 @@ export default function ReplacementDeals() {
       });
   }, []);
 
-  const deviceBrand = intakeData.brand || 'Your';
-  const deviceModel = intakeData.model || 'Device';
+  const hasCustomBrand = Boolean(intakeData.brand && intakeData.brand.trim().toLowerCase() !== 'your');
+  const hasCustomModel = Boolean(intakeData.model && intakeData.model.trim().toLowerCase() !== 'device');
+  const categoryName = useMemo(() => {
+    const map: Record<string, string> = {
+      smartphone: 'Smartphone',
+      laptop: 'Laptop',
+      tablet: 'Tablet',
+      headphones: 'Headphones',
+      smartwatch: 'Smartwatch',
+      television: 'TV',
+      gaming_console: 'Console',
+      camera: 'Camera',
+    };
+    return map[(intakeData.deviceId || 'smartphone').toLowerCase()] || 'Device';
+  }, [intakeData.deviceId]);
+
+  const deviceBrand = hasCustomBrand ? intakeData.brand.trim() : categoryName;
+  const deviceModel = hasCustomModel ? intakeData.model.trim() : '';
+  const deviceDisplayName = hasCustomBrand
+    ? `${deviceBrand}${deviceModel ? ` ${deviceModel}` : ''}`
+    : categoryName;
   const userCity = intakeData.city || 'your city';
-  const queryTerm = `${deviceBrand} ${deviceModel}`.trim();
+  const queryTerm = `${deviceDisplayName}`.trim();
 
   // Dynamically calculate realistic market baseline prices based on diagnosis or intake
   const storedResult = useMemo(() => {
@@ -123,30 +143,46 @@ export default function ReplacementDeals() {
     return Math.max(1500, Math.round(replaceBasePrice * 0.20));
   }, [replaceBasePrice]);
 
-  // Environmental statistics
+  // Dynamic Environmental Lifecycle Impact based on device category, model tier & price
   const environmentalStats = useMemo(() => {
-    return { ewasteGrams: 210, co2Kg: 58, waterLitres: 1350 };
-  }, []);
+    return computeEnvironmentalImpact({
+      deviceId: intakeData.deviceId || 'smartphone',
+      brand: hasCustomBrand ? intakeData.brand : undefined,
+      model: hasCustomModel ? intakeData.model : undefined,
+      priceINR: replaceBasePrice,
+      comparison: storedResult?.comparison,
+    });
+  }, [intakeData.deviceId, intakeData.brand, intakeData.model, hasCustomBrand, hasCustomModel, replaceBasePrice, storedResult?.comparison]);
 
-  // Upcoming Tech Sales & Exact Estimated Savings
+  // Dynamic Upcoming Tech Sales scaled to current device price bracket
+  const eventSavingsMin = Math.max(1200, Math.round((replaceBasePrice * 0.14) / 100) * 100);
+  const eventSavingsMax = Math.max(eventSavingsMin + 1000, Math.round((replaceBasePrice * 0.22) / 100) * 100);
+
   const upcomingEvents: TechEvent[] = useMemo(() => {
+    const primeMin = Math.round((eventSavingsMin * 0.85) / 100) * 100;
+    const primeMax = Math.round((eventSavingsMax * 0.88) / 100) * 100;
+    const flashMin = Math.round((eventSavingsMin * 0.55) / 100) * 100;
+    const flashMax = Math.round((eventSavingsMax * 0.65) / 100) * 100;
+    const cromaMin = Math.round((eventSavingsMin * 0.78) / 100) * 100;
+    const cromaMax = Math.round((eventSavingsMax * 0.82) / 100) * 100;
+
     return [
       {
         eventName: 'Republic Mega Tech Festival',
-        dates: 'Jan 14 – Jan 20 (Starts in ~14 Days)',
+        dates: 'Upcoming Major Sale Window (~14 Days)',
         daysRemaining: 14,
         platforms: ['Flipkart', 'Amazon India', 'Croma Showrooms'],
-        expectedSavingsINR: '₹3,500 – ₹5,000 (18% to 25% OFF)',
-        highlightOffer: 'Flat 10% Instant Bank Discount on HDFC/SBI Cards + ₹2,000 Extra Broken-Screen Exchange Bonus',
+        expectedSavingsINR: `₹${eventSavingsMin.toLocaleString()} – ₹${eventSavingsMax.toLocaleString()} (14% to 22% OFF)`,
+        highlightOffer: 'Flat 10% Instant Bank Discount on HDFC/SBI Cards + Extra Broken-Screen Exchange Bonus',
         badge: '🔥 Highest Predicted Savings',
         recommended: true,
       },
       {
         eventName: 'Amazon Great Indian Tech Carnival',
-        dates: 'Jan 15 – Jan 21 (Starts in ~15 Days)',
+        dates: 'Upcoming Prime Event (~15 Days)',
         daysRemaining: 15,
         platforms: ['Amazon India'],
-        expectedSavingsINR: '₹2,800 – ₹4,200 OFF',
+        expectedSavingsINR: `₹${primeMin.toLocaleString()} – ₹${primeMax.toLocaleString()} OFF`,
         highlightOffer: 'Prime Exclusive 24-Hr Early Access + No-Cost EMI up to 12 Months',
         badge: '⚡ Prime Fast Delivery',
         recommended: false,
@@ -156,23 +192,23 @@ export default function ReplacementDeals() {
         dates: 'Next Weekend (Fri – Sun)',
         daysRemaining: 5,
         platforms: ['Flipkart'],
-        expectedSavingsINR: '₹1,500 – ₹2,500 OFF',
-        highlightOffer: '5% Unlimited Cashback on Flipkart Axis Bank Card + Free Screen Damage Protection Plan',
+        expectedSavingsINR: `₹${flashMin.toLocaleString()} – ₹${flashMax.toLocaleString()} OFF`,
+        highlightOffer: '5% Unlimited Cashback on Flipkart Axis Bank Card + Screen Damage Protection Plan',
         badge: 'Weekend Flash Sale',
         recommended: false,
       },
       {
         eventName: 'Croma In-Store Tech Carnival & Exchange Fair',
-        dates: 'Jan 18 – Jan 26',
+        dates: 'Monthly Showroom Fair (~18 Days)',
         daysRemaining: 18,
         platforms: ['Croma Showrooms', 'Croma.com'],
-        expectedSavingsINR: '₹2,500 – ₹3,800 OFF',
-        highlightOffer: 'Earn 5% Tata NeuCoins + Instant Counter Trade-in Cash with ₹1,000 Exchange Top-up',
+        expectedSavingsINR: `₹${cromaMin.toLocaleString()} – ₹${cromaMax.toLocaleString()} OFF`,
+        highlightOffer: 'Earn 5% Tata NeuCoins + Instant Counter Trade-in Cash Top-up',
         badge: 'In-Store Inspection',
         recommended: false,
       },
     ];
-  }, []);
+  }, [eventSavingsMin, eventSavingsMax]);
 
   // 6-Month Price History Points with In-Depth Intelligence
   const priceHistoryPoints = useMemo(() => {
@@ -358,7 +394,7 @@ export default function ReplacementDeals() {
         color: 'from-red-600 to-pink-600',
       },
       {
-        platform: `${deviceBrand} Official Online`,
+        platform: hasCustomBrand ? `${deviceBrand} Official Online` : 'Official Brand Online Store',
         badge: '100% Genuine Brand',
         badgeColor: 'bg-purple-500/20 text-purple-300 border-purple-500/30',
         basePriceINR: brandPrice,
@@ -371,8 +407,8 @@ export default function ReplacementDeals() {
           'Student / Corporate discount (8-10% off with ID)',
           'Doorstep diagnostic trade-in pickup with cash credit',
         ],
-        ctaLabel: `Visit ${deviceBrand} Store`,
-        url: `https://www.google.com/search?q=${encodeURIComponent(`${deviceBrand} official online store india ${deviceModel}`)}`,
+        ctaLabel: hasCustomBrand ? `Visit ${deviceBrand} Store` : 'Visit Official Store',
+        url: `https://www.google.com/search?q=${encodeURIComponent(`${deviceDisplayName} official online store india`)}`,
         color: 'from-purple-600 to-violet-600',
       },
       {
@@ -388,11 +424,11 @@ export default function ReplacementDeals() {
           'Negotiate on-the-spot trade-in exchange bonus',
         ],
         ctaLabel: `Find Showrooms in ${userCity}`,
-        url: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${deviceBrand} electronics showroom near ${userCity}`)}`,
+        url: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${hasCustomBrand ? deviceBrand : ''} electronics showroom near ${userCity}`.trim())}`,
         color: 'from-cyan-600 to-blue-600',
       },
     ];
-  }, [exchangeValue, queryTerm, userCity, deviceBrand]);
+  }, [exchangeValue, queryTerm, userCity, deviceBrand, deviceDisplayName, hasCustomBrand]);
 
   const handleCopyCoupon = (code: string) => {
     navigator.clipboard.writeText(code);
@@ -422,7 +458,7 @@ export default function ReplacementDeals() {
             <p className="text-[#68736A] text-xs sm:text-sm font-medium">
               Live multi-store price comparisons, upcoming tech festival discounts, and verified coupons for{' '}
               <strong className="text-[#17251D] font-extrabold">
-                {deviceBrand} {deviceModel}
+                your {deviceDisplayName}
               </strong>
               .
             </p>
@@ -466,7 +502,7 @@ export default function ReplacementDeals() {
                 <span className="w-2 h-2 rounded-full bg-[#10B981] animate-ping" />
               </span>
               <p className="text-xs sm:text-sm text-white/90 font-medium mt-0.5">
-                Repairing or trading in your old {deviceBrand} diverts hazardous electronic metals from landfills.
+                Repairing or trading in your old {deviceDisplayName} ({environmentalStats.categoryLabel} · ₹{replaceBasePrice.toLocaleString()} tier) diverts hazardous electronic metals from landfills.
               </p>
             </div>
           </div>
@@ -475,7 +511,7 @@ export default function ReplacementDeals() {
             <div className="text-center sm:text-right">
               <span className="text-[11px] text-[#D9E5C4] uppercase tracking-wider block font-bold">E-Waste Avoided</span>
               <strong className="text-xl sm:text-2xl font-black text-white">
-                {environmentalStats.ewasteGrams} g
+                {environmentalStats.ewasteDisplay}
               </strong>
             </div>
 
@@ -517,7 +553,9 @@ export default function ReplacementDeals() {
 
           <div className="p-3 px-4 rounded-xl bg-[#D9E5C4] border border-[#103D29]/20 text-[#103D29] text-xs font-extrabold flex items-center gap-2 shadow-xs">
             <TrendingDown className="w-4 h-4 text-[#103D29]" />
-            <span>Estimated Savings: Save approx. ₹3,500 – ₹5,000</span>
+            <span>
+              Estimated Savings: Save approx. ₹{eventSavingsMin.toLocaleString()} – ₹{eventSavingsMax.toLocaleString()}
+            </span>
           </div>
         </div>
 
@@ -620,8 +658,7 @@ export default function ReplacementDeals() {
                 <span>Multi-Store Best Price Comparison</span>
               </h3>
               <p className="text-xs sm:text-sm text-[#68736A] font-medium">
-                Verified live prices, trade-in exchange bonuses, and 1-click active coupons for {deviceBrand}{' '}
-                {deviceModel}.
+                Verified live prices, trade-in exchange bonuses, and 1-click active coupons for {deviceDisplayName}.
               </p>
             </div>
 
@@ -1306,8 +1343,8 @@ export default function ReplacementDeals() {
         onOpenChange={setChatOpen}
         context={{
           deviceId: intakeData.deviceId || 'smartphone',
-          brand: deviceBrand,
-          model: deviceModel,
+          brand: hasCustomBrand ? deviceBrand : undefined,
+          model: hasCustomModel ? deviceModel : undefined,
           currentPriceINR: replaceBasePrice,
           repairCostINR: storedResult?.repairCostRange
             ? Math.round((storedResult.repairCostRange.minINR + storedResult.repairCostRange.maxINR) / 2)
